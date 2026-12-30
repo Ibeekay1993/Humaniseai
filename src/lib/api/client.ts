@@ -139,10 +139,20 @@ export interface LocalDocumentAnalysis {
   }>;
 }
 
+export interface TokenHighlight {
+  t: string;
+  /** 0=top-10, 1=top-100, 2=top-1000, 3=>1000, -1=anchor */
+  b: -1 | 0 | 1 | 2 | 3;
+  r?: number;
+  lp?: number;
+}
+
 export interface NeuralForensics {
   qualifyingWords: number;
   excludedWords: number;
   documentPerplexity: number;
+  curvatureScore?: number;
+  meanEntropy?: number;
   meanSentencePerplexity: number;
   perplexityBurstinessStd: number;
   perplexityBurstinessCV: number;
@@ -156,6 +166,8 @@ export interface NeuralForensics {
     surprisingGt1000: number;
     tokensAnalyzed: number;
   };
+  tokenHighlights?: TokenHighlight[];
+  sentenceScores?: Array<{ text: string; perplexity: number }>;
   mostPredictableSentences: Array<{ text: string; perplexity: number }>;
 }
 
@@ -311,11 +323,29 @@ export async function runDocumentAnalysis(text: string): Promise<LocalDocumentAn
 export async function runAIDetection(
   text: string,
   providers?: Array<'gptzero' | 'originality' | 'copyleaks' | 'modal'>,
+  options?: { onWarming?: (attempt: number) => void },
 ): Promise<DetectionReportResponse> {
-  return localFetch<DetectionReportResponse>('/api/detect', {
-    method: 'POST',
-    body: JSON.stringify({ text, providers }),
-  });
+  const maxAttempts = 2;
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await localFetch<DetectionReportResponse>('/api/detect', {
+        method: 'POST',
+        body: JSON.stringify({ text, providers }),
+      });
+    } catch (err) {
+      lastErr = err;
+      const status = err instanceof WorkspaceApiError ? err.status : 0;
+      const retryable = status === 502 || status === 503 || status === 504;
+      if (retryable && attempt < maxAttempts) {
+        options?.onWarming?.(attempt + 1);
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
 }
 
 // Rewriting endpoints (uses Supabase Edge Functions if configured & signed in, otherwise local server!)

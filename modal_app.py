@@ -395,19 +395,30 @@ class ForensicsEngine:
     def _compute_text_metrics(self, text: str) -> Dict[str, Any]:
         import math
         import torch
+        import torch.nn.functional as F
 
         enc = self.tokenizer(text, return_tensors="pt", truncation=True, max_length=1024)
         input_ids = enc["input_ids"].to(self.device)
         if input_ids.size(1) < 4:
-            return {"perplexity": 0.0, "top10": 0.0, "top100": 0.0, "top1000": 0.0, "gt1000": 0.0, "tokenCount": 0}
+            return {
+                "perplexity": 0.0,
+                "curvature": 0.0,
+                "meanEntropy": 0.0,
+                "top10": 0.0,
+                "top100": 0.0,
+                "top1000": 0.0,
+                "gt1000": 0.0,
+                "tokenCount": 0,
+                "tokenHighlights": [],
+            }
 
         with torch.no_grad():
             outputs = self.model(input_ids=input_ids, labels=input_ids)
             loss = float(outputs.loss.item())
-            logits = outputs.logits[0, :-1, :]  # predict next token
+            logits = outputs.logits[0, :-1, :].float()  # predict next token
             targets = input_ids[0, 1:]
 
-            # Compute exact rank of each true next token (GLTR forensics!)
+            # Exact rank of each true next token (GLTR forensics)
             true_logits = logits.gather(1, targets.unsqueeze(1))
             ranks = (logits > true_logits).sum(dim=1)  # 0-indexed rank
             n = max(1, int(ranks.numel()))
@@ -416,14 +427,47 @@ class ForensicsEngine:
             top1000 = float(((ranks >= 100) & (ranks < 1000)).sum().item()) / n * 100.0
             gt1000 = float((ranks >= 1000).sum().item()) / n * 100.0
 
+            # Fast-DetectGPT conditional probability curvature (single pass!)
+            log_probs = F.log_softmax(logits, dim=-1)
+            probs = log_probs.exp()
+            expected_ll = (probs * log_probs).sum(dim=-1)
+            mean_entropy = float((-expected_ll).mean().item())
+            var_ll = ((probs * (log_probs - expected_ll.unsqueeze(-1)) ** 2).sum(dim=-1)).clamp(min=1e-6)
+            obs_ll = log_probs.gather(1, targets.unsqueeze(1)).squeeze(1)
+            denom = math.sqrt(float(var_ll.sum().item()))
+            curvature = float((obs_ll - expected_ll).sum().item()) / denom if denom > 0 else 0.0
+
+            # Word/subword-level predictability spans for GLTR heatmap & highlighted export
+            ranks_cpu = ranks.detach().cpu().tolist()
+            targets_cpu = targets.detach().cpu().tolist()
+            obs_ll_cpu = obs_ll.detach().cpu().tolist()
+            max_tokens = min(len(targets_cpu), 650)
+            token_highlights: List[Dict[str, Any]] = []
+            # Include first token as unranked anchor
+            first_tok = self.tokenizer.decode([int(input_ids[0, 0].item())])
+            token_highlights.append({"t": first_tok, "b": -1})
+            for idx in range(max_tokens):
+                tok_text = self.tokenizer.decode([int(targets_cpu[idx])])
+                rk = int(ranks_cpu[idx])
+                bucket = 0 if rk < 10 else (1 if rk < 100 else (2 if rk < 1000 else 3))
+                token_highlights.append({
+                    "t": tok_text,
+                    "b": bucket,
+                    "r": rk + 1,
+                    "lp": round(float(obs_ll_cpu[idx]), 2),
+                })
+
         ppl = math.exp(min(loss, 20.0))
         return {
             "perplexity": round(ppl, 2),
+            "curvature": round(curvature, 3),
+            "meanEntropy": round(mean_entropy, 2),
             "top10": round(top10, 1),
             "top100": round(top100, 1),
             "top1000": round(top1000, 1),
             "gt1000": round(gt1000, 1),
             "tokenCount": n,
+            "tokenHighlights": token_highlights,
         }
 
     @modal.method()
@@ -434,7 +478,7 @@ class ForensicsEngine:
 
         qualifying_text, q_words, ex_words = _extract_qualifying_prose(text)
         sentences = _split_sentences(qualifying_text)[:80]
-        doc_metrics = self._compute_text_metrics(qualifying_text[:4000])
+        doc_metrics = self._compute_text_metrics(qualifying_text[:4500])
 
         sentence_ppls: List[float] = []
         sentence_details: List[Dict[str, Any]] = []
@@ -478,6 +522,8 @@ class ForensicsEngine:
             "qualifyingWords": q_words,
             "excludedWords": ex_words,
             "documentPerplexity": doc_metrics["perplexity"],
+            "curvatureScore": doc_metrics["curvature"],
+            "meanEntropy": doc_metrics["meanEntropy"],
             "meanSentencePerplexity": round(mean_ppl, 2),
             "perplexityBurstinessStd": round(std_ppl, 2),
             "perplexityBurstinessCV": round(burstiness_cv, 2),
@@ -491,7 +537,9 @@ class ForensicsEngine:
                 "surprisingGt1000": doc_metrics["gt1000"],
                 "tokensAnalyzed": doc_metrics["tokenCount"],
             },
-            "mostPredictableSentences": sorted(sentence_details, key=lambda x: x["perplexity"])[:5],
+            "tokenHighlights": doc_metrics["tokenHighlights"],
+            "sentenceScores": sentence_details,
+            "mostPredictableSentences": sorted(sentence_details, key=lambda x: x["perplexity"])[:6],
         }
 
 

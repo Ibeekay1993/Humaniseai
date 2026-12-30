@@ -1,0 +1,538 @@
+import {
+  AlignmentType,
+  Document,
+  HeadingLevel,
+  Packer,
+  Paragraph,
+  ShadingType,
+  Table,
+  TableCell,
+  TableRow,
+  TextRun,
+  WidthType,
+} from 'docx';
+import type { DetectionReportResponse, DetectorProviderResult } from '@/lib/api/client';
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function normSentence(s: string): string {
+  return s.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+export interface AlignedSentence {
+  text: string;
+  primaryProb: number | null;
+  primaryFlagged: boolean;
+  paraphraseProb: number | null;
+  paraphraseFlagged: boolean;
+  flagCount: number;
+  perplexity: number | null;
+  localLevel: 'low' | 'moderate' | 'elevated';
+}
+
+export function alignSentenceSignals(report: DetectionReportResponse): AlignedSentence[] {
+  const primary = report.providers.find((p) => p.provider === 'primary' && p.status === 'ok');
+  const paraphrase = report.providers.find((p) => p.provider === 'paraphrase' && p.status === 'ok');
+  const pplMap = new Map<string, number>();
+  for (const sc of report.forensics?.sentenceScores ?? []) {
+    pplMap.set(normSentence(sc.text), sc.perplexity);
+  }
+  const paraMap = new Map<string, { prob: number | null; flagged: boolean }>();
+  for (const s of paraphrase?.sentences ?? []) {
+    paraMap.set(normSentence(s.text), { prob: s.aiProbability, flagged: s.flagged });
+  }
+  const localMap = new Map<string, 'low' | 'moderate' | 'elevated'>();
+  for (const s of report.localAnalysis.styleSignals.sentences) {
+    localMap.set(normSentence(s.text), s.signalLevel);
+  }
+
+  const baseSentences =
+    (primary?.sentences?.length ? primary.sentences : paraphrase?.sentences) ?? null;
+
+  if (baseSentences && baseSentences.length > 0) {
+    return baseSentences.map((s) => {
+      const key = normSentence(s.text);
+      const isPrimary = Boolean(primary?.sentences?.length);
+      const pProb = isPrimary ? s.aiProbability : null;
+      const pFlag = isPrimary ? s.flagged : false;
+      const rInfo = isPrimary
+        ? paraMap.get(key)
+        : { prob: s.aiProbability, flagged: s.flagged };
+      const rProb = rInfo?.prob ?? null;
+      const rFlag = rInfo?.flagged ?? false;
+      const flagCount = (pFlag ? 1 : 0) + (rFlag ? 1 : 0);
+      return {
+        text: s.text,
+        primaryProb: pProb,
+        primaryFlagged: pFlag,
+        paraphraseProb: rProb,
+        paraphraseFlagged: rFlag,
+        flagCount,
+        perplexity: pplMap.get(key) ?? null,
+        localLevel: localMap.get(key) ?? 'low',
+      };
+    });
+  }
+
+  return report.localAnalysis.styleSignals.sentences.map((s) => ({
+    text: s.text,
+    primaryProb: null,
+    primaryFlagged: false,
+    paraphraseProb: null,
+    paraphraseFlagged: false,
+    flagCount: 0,
+    perplexity: pplMap.get(normSentence(s.text)) ?? null,
+    localLevel: s.signalLevel,
+  }));
+}
+
+function triggerDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function safeBaseName(name: string | null): string {
+  const cleaned = (name ?? 'document')
+    .replace(/\.[^.]+$/, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return cleaned || 'document';
+}
+
+function svgRing(pct: number, color: string): string {
+  const r = 34;
+  const c = 2 * Math.PI * r;
+  const offset = c - (Math.max(0, Math.min(100, pct)) / 100) * c;
+  return `<svg width="88" height="88" viewBox="0 0 88 88" xmlns="http://www.w3.org/2000/svg">
+    <circle cx="44" cy="44" r="${r}" fill="none" stroke="#e5e7eb" stroke-width="8"/>
+    <circle cx="44" cy="44" r="${r}" fill="none" stroke="${color}" stroke-width="8"
+      stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
+      stroke-linecap="round" transform="rotate(-90 44 44)"/>
+    <text x="44" y="49" text-anchor="middle" font-family="system-ui,sans-serif" font-size="18" font-weight="600" fill="#111827">${pct}%</text>
+  </svg>`;
+}
+
+function providerCardHtml(p: DetectorProviderResult): string {
+  if (p.status !== 'ok' || typeof p.aiProbability !== 'number') {
+    return `<div class="card"><h3>${escapeHtml(p.name)}</h3><p class="muted">${escapeHtml(p.message ?? 'Unavailable')}</p></div>`;
+  }
+  const pct = Math.round(p.aiProbability * 100);
+  const color = pct >= 60 ? '#d97706' : pct >= 20 ? '#059669' : '#10b981';
+  return `<div class="card ring-card">
+    ${svgRing(pct, color)}
+    <div>
+      <h3>${escapeHtml(p.name)}</h3>
+      <p class="class-line">Classification: <strong>${escapeHtml((p.classification ?? 'n/a').toUpperCase())}</strong></p>
+      <p class="muted">${escapeHtml(p.summary ?? '')}</p>
+    </div>
+  </div>`;
+}
+
+export function downloadHighlightedHtmlReport(
+  report: DetectionReportResponse,
+  sourceName: string | null,
+): void {
+  const aligned = alignSentenceSignals(report);
+  const liveDetectors = report.providers.filter(
+    (p) => p.status === 'ok' && (p.provider === 'primary' || p.provider === 'paraphrase'),
+  );
+  const hasDual = aligned.some((s) => s.primaryProb !== null || s.paraphraseProb !== null);
+
+  const sentenceHtml = aligned
+    .map((s) => {
+      let cls = 'sent-low';
+      if (hasDual) {
+        if (s.flagCount === 2) cls = 'sent-both';
+        else if (s.flagCount === 1) cls = 'sent-one';
+        else if ((s.primaryProb ?? 0) >= 0.35 || (s.paraphraseProb ?? 0) >= 0.35) cls = 'sent-mod';
+      } else {
+        if (s.localLevel === 'elevated') cls = 'sent-one';
+        else if (s.localLevel === 'moderate') cls = 'sent-mod';
+      }
+      const metaParts: string[] = [];
+      if (s.primaryProb !== null) metaParts.push(`Primary ${Math.round(s.primaryProb * 100)}%`);
+      if (s.paraphraseProb !== null) metaParts.push(`Resilience ${Math.round(s.paraphraseProb * 100)}%`);
+      if (s.perplexity !== null) metaParts.push(`PPL ${s.perplexity}`);
+      const tip = metaParts.length ? ` title="${escapeHtml(metaParts.join(' · '))}"` : '';
+      return `<span class="sent ${cls}"${tip}>${escapeHtml(s.text)}</span> `;
+    })
+    .join('\n');
+
+  const gltrHtml =
+    report.forensics?.tokenHighlights && report.forensics.tokenHighlights.length > 0
+      ? `<section class="box">
+          <h2>Word-Level Predictability Heatmap (GLTR)</h2>
+          <p class="muted">Colors show how predictable each next word is to a reference language model:
+            <span class="gltr g0">Top-10</span>
+            <span class="gltr g1">Top-100</span>
+            <span class="gltr g2">Top-1000</span>
+            <span class="gltr g3">Surprising (&gt;1000)</span>
+          </p>
+          <div class="gltr-body">${report.forensics.tokenHighlights
+            .map((tok) => {
+              const cls = tok.b >= 0 ? `gltr g${tok.b}` : '';
+              return `<span class="${cls}">${escapeHtml(tok.t)}</span>`;
+            })
+            .join('')}</div>
+        </section>`
+      : '';
+
+  const f = report.forensics;
+  const forensicsHtml = f
+    ? `<section class="box">
+        <h2>Statistical Forensics</h2>
+        <div class="grid-4">
+          <div class="stat"><span>Perplexity</span><strong>${f.documentPerplexity}</strong></div>
+          <div class="stat"><span>Curvature (d)</span><strong>${f.curvatureScore ?? 'n/a'}</strong></div>
+          <div class="stat"><span>Burstiness CV</span><strong>${f.perplexityBurstinessCV}</strong></div>
+          <div class="stat"><span>Word Entropy</span><strong>${f.wordLengthEntropy} bits</strong></div>
+        </div>
+        <p class="muted" style="margin-top:10px">
+          Token predictability: Top-10 <strong>${f.tokenRankBuckets.top10}%</strong> ·
+          Top-100 <strong>${f.tokenRankBuckets.top100}%</strong> ·
+          Top-1000 <strong>${f.tokenRankBuckets.top1000}%</strong> ·
+          Surprising (&gt;1000) <strong>${f.tokenRankBuckets.surprisingGt1000}%</strong>
+          (${f.tokenRankBuckets.tokensAnalyzed} tokens analyzed)
+        </p>
+      </section>`
+    : '';
+
+  const proofHtml = report.localAnalysis.proofreading.length
+    ? `<section class="box">
+        <h2>Proofreading Flags (${report.localAnalysis.proofreading.length})</h2>
+        <ul>${report.localAnalysis.proofreading
+          .map(
+            (i) =>
+              `<li><strong>${escapeHtml(i.match)}</strong> → <code>${escapeHtml(i.suggestion)}</code> — ${escapeHtml(i.message)}</li>`,
+          )
+          .join('')}</ul>
+      </section>`
+    : '';
+
+  const dateStr = new Date(report.scannedAt).toLocaleString();
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>Humanize Workspace — AI Review Report</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #faf9f6; color: #18181b; line-height: 1.65; }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 36px 24px 64px; }
+  header { border-bottom: 2px solid #059669; padding-bottom: 16px; margin-bottom: 24px; display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 24px; font-weight: 600; }
+  h2 { margin: 0 0 12px; font-size: 16px; font-weight: 600; }
+  h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+  .meta { font-size: 12px; color: #52525b; }
+  .caution { background: #fffbeb; border: 1px solid #fcd34d; color: #78350f; border-radius: 10px; padding: 12px 14px; font-size: 12px; margin-bottom: 20px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; margin-bottom: 20px; }
+  .card { background: #fff; border: 1px solid #e4e4e7; border-radius: 12px; padding: 16px; }
+  .ring-card { display: flex; gap: 16px; align-items: center; }
+  .class-line { margin: 2px 0 4px; font-size: 12px; }
+  .muted { font-size: 12px; color: #52525b; margin: 0; }
+  .box { background: #fff; border: 1px solid #e4e4e7; border-radius: 12px; padding: 20px; margin-bottom: 20px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+  .stat { background: #f4f4f5; border-radius: 8px; padding: 10px 12px; }
+  .stat span { display: block; font-size: 11px; color: #52525b; }
+  .stat strong { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; margin-bottom: 14px; }
+  .swatch { padding: 2px 8px; border-radius: 5px; }
+  .prose { font-size: 14px; line-height: 1.9; }
+  .sent { padding: 1px 3px; border-radius: 4px; }
+  .sent-both { background: #fecdd3; }
+  .sent-one { background: #fde68a; }
+  .sent-mod { background: #d1fae5; }
+  .gltr-body { font-size: 14px; line-height: 2; white-space: pre-wrap; margin-top: 12px; }
+  .gltr { padding: 1px 2px; border-radius: 3px; }
+  .g0 { background: #fed7aa; }
+  .g1 { background: #fef08a; }
+  .g2 { background: #d1fae5; }
+  .g3 { background: #a7f3d0; border-bottom: 2px solid #059669; }
+  @media print {
+    body { background: #fff; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    .sent, .gltr, .swatch, .caution, .stat { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Humanize Workspace — AI &amp; Writing Review Report</h1>
+      <div class="meta">Document: ${escapeHtml(sourceName ?? 'Pasted text')} · Generated: ${escapeHtml(dateStr)}</div>
+    </div>
+    <div class="meta">${report.wordsAnalyzed} qualifying / ${report.totalWords} total words</div>
+  </header>
+
+  <div class="caution">
+    <strong>Important notice:</strong> ${escapeHtml(report.caution)} Scores from independent detectors are shown separately and are never averaged into a single authoritative number.
+  </div>
+
+  <div class="cards">
+    ${liveDetectors.map(providerCardHtml).join('\n')}
+  </div>
+
+  ${forensicsHtml}
+
+  <section class="box">
+    <h2>Highlighted Qualifying Prose</h2>
+    <div class="legend">
+      <span class="swatch sent-both">Both detectors flagged</span>
+      <span class="swatch sent-one">One detector flagged / Elevated</span>
+      <span class="swatch sent-mod">Moderate signal</span>
+      <span class="swatch" style="border:1px solid #e4e4e7">Low signal</span>
+    </div>
+    <div class="prose">${sentenceHtml}</div>
+  </section>
+
+  ${gltrHtml}
+  ${proofHtml}
+</div>
+</body>
+</html>`;
+
+  triggerDownload(
+    new Blob([html], { type: 'text/html;charset=utf-8' }),
+    `${safeBaseName(sourceName)}-ai-review.html`,
+  );
+}
+
+export async function downloadHighlightedDocxReport(
+  report: DetectionReportResponse,
+  sourceName: string | null,
+): Promise<void> {
+  const aligned = alignSentenceSignals(report);
+  const hasDual = aligned.some((s) => s.primaryProb !== null || s.paraphraseProb !== null);
+  const liveDetectors = report.providers.filter(
+    (p) => p.status === 'ok' && (p.provider === 'primary' || p.provider === 'paraphrase'),
+  );
+
+  const summaryRows: TableRow[] = [
+    new TableRow({
+      children: ['Detector / Metric', 'Estimate', 'Classification / Details'].map(
+        (h) =>
+          new TableCell({
+            shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'ECFDF5' },
+            children: [new Paragraph({ children: [new TextRun({ text: h, bold: true, size: 20 })] })],
+          }),
+      ),
+    }),
+    ...liveDetectors.map(
+      (p) =>
+        new TableRow({
+          children: [
+            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: p.name, bold: true, size: 20 })] })] }),
+            new TableCell({
+              children: [
+                new Paragraph({
+                  children: [
+                    new TextRun({
+                      text: typeof p.aiProbability === 'number' ? `${Math.round(p.aiProbability * 100)}%` : 'n/a',
+                      bold: true,
+                      size: 20,
+                    }),
+                  ],
+                }),
+              ],
+            }),
+            new TableCell({
+              children: [
+                new Paragraph({
+                  children: [
+                    new TextRun({
+                      text: `${(p.classification ?? 'n/a').toUpperCase()} — ${p.summary ?? ''}`,
+                      size: 18,
+                    }),
+                  ],
+                }),
+              ],
+            }),
+          ],
+        }),
+    ),
+  ];
+
+  if (report.forensics) {
+    summaryRows.push(
+      new TableRow({
+        children: [
+          new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'Statistical Forensics', bold: true, size: 20 })] })] }),
+          new TableCell({
+            children: [new Paragraph({ children: [new TextRun({ text: `PPL ${report.forensics.documentPerplexity}`, size: 20 })] })],
+          }),
+          new TableCell({
+            children: [
+              new Paragraph({
+                children: [
+                  new TextRun({
+                    text: `Curvature d=${report.forensics.curvatureScore ?? 'n/a'} · Burstiness CV=${report.forensics.perplexityBurstinessCV} · Top-10 tokens ${report.forensics.tokenRankBuckets.top10}%`,
+                    size: 18,
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }),
+    );
+  }
+
+  const proseRuns: TextRun[] = [];
+  aligned.forEach((s) => {
+    let highlight: 'red' | 'yellow' | 'green' | undefined;
+    if (hasDual) {
+      if (s.flagCount === 2) highlight = 'red';
+      else if (s.flagCount === 1) highlight = 'yellow';
+      else if ((s.primaryProb ?? 0) >= 0.35 || (s.paraphraseProb ?? 0) >= 0.35) highlight = 'green';
+    } else {
+      if (s.localLevel === 'elevated') highlight = 'yellow';
+      else if (s.localLevel === 'moderate') highlight = 'green';
+    }
+    const suffix = s.flagCount > 0 ? ` [${s.flagCount}/2]` : '';
+    proseRuns.push(
+      new TextRun({
+        text: `${s.text}${suffix} `,
+        size: 22,
+        shading:
+          highlight === 'red'
+            ? { type: ShadingType.CLEAR, color: 'auto', fill: 'FECDD3' }
+            : highlight === 'yellow'
+              ? { type: ShadingType.CLEAR, color: 'auto', fill: 'FDE68A' }
+              : highlight === 'green'
+                ? { type: ShadingType.CLEAR, color: 'auto', fill: 'D1FAE5' }
+                : undefined,
+      }),
+    );
+  });
+
+  const children: Array<Paragraph | Table> = [
+    new Paragraph({
+      text: 'Humanize Workspace — AI & Writing Review Report',
+      heading: HeadingLevel.HEADING_1,
+      spacing: { after: 120 },
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Document: ${sourceName ?? 'Pasted text'}   |   Date: ${new Date(report.scannedAt).toLocaleString()}   |   Qualifying prose: ${report.wordsAnalyzed} / ${report.totalWords} words`,
+          color: '52525B',
+          size: 18,
+        }),
+      ],
+      spacing: { after: 200 },
+    }),
+    new Paragraph({
+      shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'FFFBEB' },
+      children: [
+        new TextRun({ text: 'Notice: ', bold: true, color: '78350F', size: 18 }),
+        new TextRun({
+          text: `${report.caution} Independent detector scores are reported separately and never averaged.`,
+          color: '78350F',
+          size: 18,
+        }),
+      ],
+      spacing: { after: 240 },
+    }),
+    new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      rows: summaryRows,
+    }),
+    new Paragraph({
+      text: 'Highlighted Qualifying Prose',
+      heading: HeadingLevel.HEADING_2,
+      spacing: { before: 300, after: 100 },
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({ text: 'Pink = Both detectors flagged   ', size: 18, shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'FECDD3' } }),
+        new TextRun({ text: '  Amber = One detector flagged / Elevated   ', size: 18, shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'FDE68A' } }),
+        new TextRun({ text: '  Green = Moderate signal', size: 18, shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'D1FAE5' } }),
+      ],
+      spacing: { after: 180 },
+    }),
+    new Paragraph({
+      alignment: AlignmentType.LEFT,
+      spacing: { line: 340, after: 240 },
+      children: proseRuns.length
+        ? proseRuns
+        : [new TextRun({ text: 'No qualifying prose sentences found.', size: 22 })],
+    }),
+  ];
+
+  if (report.forensics?.tokenHighlights && report.forensics.tokenHighlights.length > 0) {
+    children.push(
+      new Paragraph({
+        text: 'Word-Level Predictability Heatmap (GLTR)',
+        heading: HeadingLevel.HEADING_2,
+        spacing: { before: 240, after: 100 },
+      }),
+      new Paragraph({
+        children: [
+          new TextRun({ text: 'Orange = Top-10 predictable  ', size: 18, shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'FED7AA' } }),
+          new TextRun({ text: ' Yellow = Top-100  ', size: 18, shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'FEF08A' } }),
+          new TextRun({ text: ' Mint = Top-1000  ', size: 18, shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'D1FAE5' } }),
+          new TextRun({ text: ' Emerald = Surprising (>1000)', size: 18, shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'A7F3D0' } }),
+        ],
+        spacing: { after: 140 },
+      }),
+      new Paragraph({
+        spacing: { line: 340, after: 220 },
+        children: report.forensics.tokenHighlights.map(
+          (tok) =>
+            new TextRun({
+              text: tok.t,
+              size: 20,
+              shading:
+                tok.b === 0
+                  ? { type: ShadingType.CLEAR, color: 'auto', fill: 'FED7AA' }
+                  : tok.b === 1
+                    ? { type: ShadingType.CLEAR, color: 'auto', fill: 'FEF08A' }
+                    : tok.b === 2
+                      ? { type: ShadingType.CLEAR, color: 'auto', fill: 'D1FAE5' }
+                      : tok.b === 3
+                        ? { type: ShadingType.CLEAR, color: 'auto', fill: 'A7F3D0' }
+                        : undefined,
+            }),
+        ),
+      }),
+    );
+  }
+
+  if (report.localAnalysis.proofreading.length > 0) {
+    children.push(
+      new Paragraph({
+        text: `Proofreading Flags (${report.localAnalysis.proofreading.length})`,
+        heading: HeadingLevel.HEADING_2,
+        spacing: { before: 240, after: 100 },
+      }),
+      ...report.localAnalysis.proofreading.map(
+        (item) =>
+          new Paragraph({
+            spacing: { after: 80 },
+            children: [
+              new TextRun({ text: `• ${item.match} → ${item.suggestion}: `, bold: true, size: 19 }),
+              new TextRun({ text: item.message, size: 19 }),
+            ],
+          }),
+      ),
+    );
+  }
+
+  const doc = new Document({
+    sections: [{ properties: {}, children }],
+  });
+  const blob = await Packer.toBlob(doc);
+  triggerDownload(blob, `${safeBaseName(sourceName)}-ai-review.docx`);
+}
