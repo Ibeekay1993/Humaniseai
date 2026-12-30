@@ -1,9 +1,9 @@
 import { z } from 'zod';
 
-// Generous safety cap for full essays, dissertations & case studies (no 1,500-word cap!)
-export const MAX_WORDS_PER_REQUEST = Number(import.meta.env.VITE_MAX_WORDS_PER_REQUEST ?? 50000) || 50000;
-export const MAX_CHARS_PER_REQUEST = 350000;
-export const MAX_STYLE_SAMPLE_WORDS = 5000;
+// Aligned with the serverless API per-run cap so validation fails immediately client-side
+export const MAX_WORDS_PER_REQUEST = Number(import.meta.env.VITE_MAX_WORDS_PER_REQUEST ?? 3000) || 3000;
+export const MAX_CHARS_PER_REQUEST = 24000;
+export const MAX_STYLE_SAMPLE_WORDS = 1500;
 
 export function countWords(text: string): number {
   const trimmed = text.trim();
@@ -81,10 +81,10 @@ export const paraphraseInputSchema = z.object({
 });
 
 export const authSchema = z.object({
-  email: z.string().trim().email('Enter a valid email address.'),
+  email: z.string().trim().pipe(z.email('Enter a valid email address.')),
   password: z.string().min(8, 'Password must be at least 8 characters long.'),
 });
 
 export const emailOnlySchema = z.object({
-  email: z.string().trim().email('Enter a valid email address.'),
+  email: z.string().trim().pipe(z.email('Enter a valid email address.')),
 });
