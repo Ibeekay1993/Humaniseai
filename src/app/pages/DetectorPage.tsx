@@ -29,6 +29,7 @@ import {
   alignSentenceSignals,
   downloadHighlightedDocxReport,
   downloadHighlightedHtmlReport,
+  mergeGltrWords,
   type AlignedSentence,
 } from '@/lib/report-export';
 import { countWords } from '@/lib/validation/schemas';
@@ -661,24 +662,26 @@ export function DetectorPage() {
 
                   {/* Highlight Body */}
                   {highlightMode === 'words' && report.forensics?.tokenHighlights ? (
-                    <div className="whitespace-pre-wrap text-sm leading-[2.1]">
-                      {report.forensics.tokenHighlights.map((tok, i) => (
-                        <span
-                          key={i}
-                          title={
-                            tok.r !== undefined
-                              ? `Rank #${tok.r} (log-prob ${tok.lp})`
-                              : undefined
-                          }
-                          className={cn(
-                            'rounded-[3px] px-[1px]',
-                            tok.b === 0 && 'bg-orange-200/90 text-orange-950 dark:bg-orange-900/60 dark:text-orange-100',
-                            tok.b === 1 && 'bg-amber-200/80 text-amber-950 dark:bg-amber-900/45 dark:text-amber-100',
-                            tok.b === 2 && 'bg-emerald-100/80 text-emerald-950 dark:bg-emerald-950/60 dark:text-emerald-200',
-                            tok.b === 3 && 'border-b-2 border-emerald-600 bg-emerald-200/80 text-emerald-950 dark:bg-emerald-900/50 dark:text-emerald-100',
-                          )}
-                        >
-                          {tok.t}
+                    <div className="whitespace-pre-wrap text-sm leading-[2.05]">
+                      {mergeGltrWords(report.forensics.tokenHighlights).map((w, i) => (
+                        <span key={i}>
+                          {w.leadingSpace}
+                          <span
+                            title={
+                              w.r !== undefined
+                                ? `Rank #${w.r} (log-prob ${w.lp})`
+                                : undefined
+                            }
+                            className={cn(
+                              w.b >= 0 && 'rounded-[3px] px-[2px] py-[1px]',
+                              w.b === 0 && 'bg-orange-200/90 text-orange-950 dark:bg-orange-900/60 dark:text-orange-100',
+                              w.b === 1 && 'bg-amber-200/80 text-amber-950 dark:bg-amber-900/45 dark:text-amber-100',
+                              w.b === 2 && 'bg-emerald-100/80 text-emerald-950 dark:bg-emerald-950/60 dark:text-emerald-200',
+                              w.b === 3 && 'border-b-2 border-emerald-600 bg-emerald-200/80 text-emerald-950 dark:bg-emerald-900/50 dark:text-emerald-100',
+                            )}
+                          >
+                            {w.text}
+                          </span>
                         </span>
                       ))}
                     </div>

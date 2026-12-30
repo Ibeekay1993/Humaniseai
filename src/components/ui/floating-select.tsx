@@ -22,10 +22,10 @@ export function FloatingSelect<T extends string>({
 }) {
   const triggerId = id ?? React.useId();
   return (
-    <div className={cn('relative inline-flex min-w-[144px] flex-col pt-2', className)}>
+    <div className={cn('inline-flex min-w-[144px] flex-col gap-1.5', className)}>
       <label
         htmlFor={triggerId}
-        className="pointer-events-none absolute left-2.5 top-0 z-10 rounded-sm bg-card px-1 text-[10px] font-semibold uppercase tracking-wider leading-none text-muted-foreground"
+        className="text-xs font-medium leading-none text-muted-foreground"
       >
         {label}
       </label>

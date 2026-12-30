@@ -325,7 +325,7 @@ export async function runAIDetection(
   providers?: Array<'gptzero' | 'originality' | 'copyleaks' | 'modal'>,
   options?: { onWarming?: (attempt: number) => void },
 ): Promise<DetectionReportResponse> {
-  const maxAttempts = 2;
+  const maxAttempts = 3;
   let lastErr: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {

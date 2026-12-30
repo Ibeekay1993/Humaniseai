@@ -11,7 +11,95 @@ import {
   TextRun,
   WidthType,
 } from 'docx';
-import type { DetectionReportResponse, DetectorProviderResult } from '@/lib/api/client';
+import type { DetectionReportResponse, DetectorProviderResult, TokenHighlight } from '@/lib/api/client';
+
+export interface MergedGltrWord {
+  text: string;
+  leadingSpace: string;
+  /** Most predictable (lowest) rank bucket among merged subwords */
+  b: -1 | 0 | 1 | 2 | 3;
+  r?: number;
+  lp?: number;
+}
+
+/**
+ * Merges GPT-2 subword tokens (e.g. "Home" + "ost" + "asis") into natural
+ * whole words so the GLTR heatmap reads cleanly without broken word gaps.
+ */
+export function mergeGltrWords(tokens: TokenHighlight[]): MergedGltrWord[] {
+  const out: MergedGltrWord[] = [];
+  for (const tok of tokens) {
+    const raw = tok.t ?? '';
+    if (!raw) continue;
+    if (/^\s+$/.test(raw)) {
+      out.push({ text: raw, leadingSpace: '', b: -1 });
+      continue;
+    }
+    const match = raw.match(/^(\s*)(.*)$/s);
+    const leadingSpace = match?.[1] ?? '';
+    const piece = match?.[2] ?? raw;
+    const isPunctOnly = /^[,.;:!?)\]}"'—–-]+$/.test(piece);
+    const prev = out[out.length - 1];
+    const shouldMerge =
+      prev &&
+      !/^\s+$/.test(prev.text) &&
+      leadingSpace === '' &&
+      !isPunctOnly &&
+      !/^[([{"'—–-]+$/.test(prev.text);
+
+    if (shouldMerge && prev) {
+      prev.text += piece;
+      if (tok.b >= 0 && (prev.b < 0 || (tok.r ?? 999999) < (prev.r ?? 999999))) {
+        prev.b = tok.b;
+        prev.r = tok.r;
+        prev.lp = tok.lp;
+      }
+    } else {
+      out.push({ text: piece, leadingSpace, b: tok.b, r: tok.r, lp: tok.lp });
+    }
+  }
+  return out;
+}
+
+export async function downloadTextAsDocx(
+  filename: string,
+  text: string,
+  title?: string,
+): Promise<void> {
+  const paragraphs = text
+    .replace(/\r\n/g, '\n')
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const children: Paragraph[] = [];
+  if (title) {
+    children.push(
+      new Paragraph({
+        text: title,
+        heading: HeadingLevel.HEADING_2,
+        spacing: { after: 160 },
+      }),
+    );
+  }
+  for (const para of paragraphs) {
+    const lines = para.split('\n');
+    const runs: TextRun[] = [];
+    lines.forEach((line, idx) => {
+      if (idx > 0) runs.push(new TextRun({ break: 1 }));
+      runs.push(new TextRun({ text: line, size: 22 }));
+    });
+    children.push(
+      new Paragraph({
+        spacing: { after: 160, line: 320 },
+        children: runs,
+      }),
+    );
+  }
+  const doc = new Document({ sections: [{ properties: {}, children }] });
+  const blob = await Packer.toBlob(doc);
+  triggerDownload(blob, filename);
+}
 
 function escapeHtml(value: string): string {
   return value
@@ -180,10 +268,10 @@ export function downloadHighlightedHtmlReport(
             <span class="gltr g2">Top-1000</span>
             <span class="gltr g3">Surprising (&gt;1000)</span>
           </p>
-          <div class="gltr-body">${report.forensics.tokenHighlights
-            .map((tok) => {
-              const cls = tok.b >= 0 ? `gltr g${tok.b}` : '';
-              return `<span class="${cls}">${escapeHtml(tok.t)}</span>`;
+          <div class="gltr-body">${mergeGltrWords(report.forensics.tokenHighlights)
+            .map((w) => {
+              const cls = w.b >= 0 ? `gltr g${w.b}` : '';
+              return `${escapeHtml(w.leadingSpace)}<span class="${cls}">${escapeHtml(w.text)}</span>`;
             })
             .join('')}</div>
         </section>`
@@ -489,19 +577,19 @@ export async function downloadHighlightedDocxReport(
       }),
       new Paragraph({
         spacing: { line: 340, after: 220 },
-        children: report.forensics.tokenHighlights.map(
-          (tok) =>
+        children: mergeGltrWords(report.forensics.tokenHighlights).map(
+          (w) =>
             new TextRun({
-              text: tok.t,
+              text: `${w.leadingSpace}${w.text}`,
               size: 20,
               shading:
-                tok.b === 0
+                w.b === 0
                   ? { type: ShadingType.CLEAR, color: 'auto', fill: 'FED7AA' }
-                  : tok.b === 1
+                  : w.b === 1
                     ? { type: ShadingType.CLEAR, color: 'auto', fill: 'FEF08A' }
-                    : tok.b === 2
+                    : w.b === 2
                       ? { type: ShadingType.CLEAR, color: 'auto', fill: 'D1FAE5' }
-                      : tok.b === 3
+                      : w.b === 3
                         ? { type: ShadingType.CLEAR, color: 'auto', fill: 'A7F3D0' }
                         : undefined,
             }),

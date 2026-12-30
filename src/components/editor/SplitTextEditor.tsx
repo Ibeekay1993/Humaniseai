@@ -20,6 +20,7 @@ import { Badge } from '@/components/ui/badge';
 import { computeChangeStats, computeWordDiff } from '@/lib/diff';
 import { extractDocumentFile } from '@/lib/api/client';
 import { countChars, countWords, MAX_WORDS_PER_REQUEST } from '@/lib/validation/schemas';
+import { downloadTextAsDocx } from '@/lib/report-export';
 import { cn, downloadTextFile, formatNumber } from '@/lib/utils';
 import type { IntegrityCheckResult } from '@/types';
 
@@ -150,10 +151,14 @@ export function SplitTextEditor({
     }
   };
 
-  const handleDownload = (ext: 'txt' | 'md') => {
+  const handleDownload = async (ext: 'docx' | 'txt' | 'md') => {
     setDownloadMenuOpen(false);
     const slug = toolLabel.toLowerCase().replace(/\s+/g, '-');
     const dateStamp = new Date().toISOString().slice(0, 10);
+    if (ext === 'docx') {
+      await downloadTextAsDocx(`${slug}-${dateStamp}.docx`, outputText, toolLabel);
+      return;
+    }
     downloadTextFile(`${slug}-${dateStamp}.${ext}`, outputText);
   };
 
@@ -393,8 +398,15 @@ export function SplitTextEditor({
                       {downloadMenuOpen && (
                         <div
                           onMouseLeave={() => setDownloadMenuOpen(false)}
-                          className="absolute bottom-full right-0 z-20 mb-1.5 w-32 rounded-lg border bg-card p-1 shadow-lg"
+                          className="absolute bottom-full right-0 z-20 mb-1.5 w-36 rounded-lg border bg-card p-1 shadow-lg"
                         >
+                          <button
+                            type="button"
+                            onClick={() => handleDownload('docx')}
+                            className="w-full rounded-md px-2.5 py-1.5 text-left text-xs font-medium hover:bg-muted"
+                          >
+                            Download .docx
+                          </button>
                           <button
                             type="button"
                             onClick={() => handleDownload('txt')}
