@@ -38,6 +38,7 @@ export interface HumanizeRequest {
   customStyle?: string;
   saveHistory: boolean;
   idempotencyKey?: string;
+  turnstileToken?: string;
 }
 
 export interface ParaphraseRequest {
@@ -46,6 +47,7 @@ export interface ParaphraseRequest {
   language: LanguageCode;
   saveHistory: boolean;
   idempotencyKey?: string;
+  turnstileToken?: string;
 }
 
 export interface UsageSummary {

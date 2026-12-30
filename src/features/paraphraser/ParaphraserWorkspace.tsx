@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown } from 'lucide-react';
 import { SplitTextEditor } from '@/components/editor/SplitTextEditor';
 import { ConfigBanner } from '@/components/shared/ConfigBanner';
+import { TURNSTILE_SITE_KEY, TurnstileWidget } from '@/components/shared/TurnstileWidget';
 import { Badge } from '@/components/ui/badge';
 import { FloatingSelect } from '@/components/ui/floating-select';
 import { useAuth } from '@/features/authentication/AuthContext';
@@ -31,6 +32,8 @@ export function ParaphraserWorkspace({ initialProject }: { initialProject?: Writ
   const [isSaving, setIsSaving] = useState(false);
   const [savedProjectId, setSavedProjectId] = useState<string | null>(initialProject?.id ?? null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileReset, setTurnstileReset] = useState(0);
   const [lastMeta, setLastMeta] = useState<{
     latencyMs: number;
     model: string;
@@ -75,6 +78,10 @@ export function ParaphraserWorkspace({ initialProject }: { initialProject?: Writ
       setErrorMessage(parsed.error.issues[0]?.message ?? 'Please check your input.');
       return;
     }
+    if (TURNSTILE_SITE_KEY && !turnstileToken) {
+      setErrorMessage('Please complete the verification check below first.');
+      return;
+    }
 
     setIsProcessing(true);
     try {
@@ -83,6 +90,7 @@ export function ParaphraserWorkspace({ initialProject }: { initialProject?: Writ
         mode: parsed.data.mode,
         language: parsed.data.language,
         saveHistory: false,
+        turnstileToken: turnstileToken ?? undefined,
       });
       setOutputText(res.outputText);
       setLastMeta({
@@ -101,6 +109,7 @@ export function ParaphraserWorkspace({ initialProject }: { initialProject?: Writ
       }
     } finally {
       setIsProcessing(false);
+      if (TURNSTILE_SITE_KEY) setTurnstileReset((n) => n + 1);
     }
   };
 
@@ -249,6 +258,12 @@ export function ParaphraserWorkspace({ initialProject }: { initialProject?: Writ
         lastProvider={lastMeta?.provider}
         integrityCheck={lastMeta?.integrityCheck}
         protectedSectionsSkipped={lastMeta?.protectedSectionsSkipped}
+      />
+
+      <TurnstileWidget
+        action="paraphrase"
+        resetSignal={turnstileReset}
+        onTokenChange={setTurnstileToken}
       />
     </div>
   );

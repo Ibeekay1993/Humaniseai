@@ -18,6 +18,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/input';
+import { TURNSTILE_SITE_KEY, TurnstileWidget } from '@/components/shared/TurnstileWidget';
 import {
   extractDocumentFile,
   runAIDetection,
@@ -187,6 +188,8 @@ export function DetectorPage() {
   const [isExportingDocx, setIsExportingDocx] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<DetectionReportResponse | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileReset, setTurnstileReset] = useState(0);
 
   useEffect(() => {
     if (incomingState?.text && incomingState.text !== text) {
@@ -248,6 +251,10 @@ export function DetectorPage() {
       setError('Paste text or upload a PDF, DOCX, TXT, or MD file first.');
       return;
     }
+    if (TURNSTILE_SITE_KEY && !turnstileToken) {
+      setError('Please complete the verification check below first.');
+      return;
+    }
     setError(null);
     setIsScanning(true);
     setIsWarming(false);
@@ -280,6 +287,7 @@ export function DetectorPage() {
 
       // 2) Live GPU dual-stage + neural forensics scan with automatic cold-start retry
       const res = await runAIDetection(text, undefined, {
+        turnstileToken: turnstileToken ?? undefined,
         onWarming: () => {
           setIsWarming(true);
           setReport((prev) =>
@@ -303,6 +311,7 @@ export function DetectorPage() {
     } finally {
       setIsScanning(false);
       setIsWarming(false);
+      if (TURNSTILE_SITE_KEY) setTurnstileReset((n) => n + 1);
     }
   };
 
@@ -439,6 +448,13 @@ export function DetectorPage() {
             className="w-full resize-y bg-transparent p-5 text-sm leading-relaxed focus:outline-none"
           />
         </Card>
+
+        <TurnstileWidget
+          action="detect"
+          resetSignal={turnstileReset}
+          onTokenChange={setTurnstileToken}
+          className="print:hidden"
+        />
 
         {error && (
           <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">

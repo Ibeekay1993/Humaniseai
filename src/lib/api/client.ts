@@ -323,15 +323,19 @@ export async function runDocumentAnalysis(text: string): Promise<LocalDocumentAn
 export async function runAIDetection(
   text: string,
   providers?: Array<'gptzero' | 'originality' | 'copyleaks' | 'modal'>,
-  options?: { onWarming?: (attempt: number) => void },
+  options?: { onWarming?: (attempt: number) => void; turnstileToken?: string },
 ): Promise<DetectionReportResponse> {
-  const maxAttempts = 3;
+  const maxAttempts = options?.turnstileToken ? 1 : 3;
   let lastErr: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       return await localFetch<DetectionReportResponse>('/api/detect', {
         method: 'POST',
-        body: JSON.stringify({ text, providers }),
+        body: JSON.stringify({
+          text,
+          providers,
+          turnstileToken: options?.turnstileToken,
+        }),
       });
     } catch (err) {
       lastErr = err;
