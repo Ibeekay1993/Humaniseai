@@ -416,6 +416,7 @@ export async function handler(event) {
       const localAnalysis = analyzeDocumentLocally(text);
       const cfg = getModalConfig();
       let providers = [];
+      let forensics = null;
       if (cfg.ok) {
         const started = Date.now();
         const headers = { 'Content-Type': 'application/json' };
@@ -423,6 +424,7 @@ export async function handler(event) {
         const res = await fetch(`${cfg.baseUrl}/detect`, { method: 'POST', headers, body: JSON.stringify({ text }) });
         if (res.ok) {
           const json = await res.json();
+          forensics = json.forensics ?? null;
           const list = Array.isArray(json.detectors) && json.detectors.length ? json.detectors : [json];
           providers = list.map((d) => ({
             provider: d.provider || 'primary',
@@ -448,6 +450,7 @@ export async function handler(event) {
         wordsAnalyzed: localAnalysis.documentStats.qualifyingWords,
         totalWords: localAnalysis.documentStats.totalWords,
         providers,
+        forensics,
         localAnalysis,
         caution: 'AI detectors can produce false positives. Treat every score as an indicator requiring human review, never proof of misconduct.',
       });

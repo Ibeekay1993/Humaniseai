@@ -30,6 +30,7 @@ import modal
 APP_NAME = "humanize-workspace-api"
 RADAR_MODEL_ID = "TrustSafeAI/RADAR-Vicuna-7B"
 DESKLIB_MODEL_ID = "desklib/ai-text-detector-v1.01"
+PERPLEXITY_MODEL_ID = "gpt2"
 MODEL_CACHE_DIR = "/models"
 
 app = modal.App(APP_NAME)
@@ -245,7 +246,10 @@ class DesklibDetector:
         self.model.load_state_dict(state_dict, strict=False)
         self.model.to(self.device)
         self.model.eval()
-        model_cache.commit()
+        try:
+            model_cache.commit()
+        except Exception:
+            pass
 
     def _score_batch(self, texts: List[str], batch_size: int = 8) -> List[float]:
         import torch
@@ -313,7 +317,10 @@ class RadarDetector:
             if any(k in str(label).lower() for k in ("ai", "fake", "generated")):
                 self.ai_index = int(idx)
                 break
-        model_cache.commit()
+        try:
+            model_cache.commit()
+        except Exception:
+            pass
 
     def _score_batch(self, texts: List[str], batch_size: int = 12) -> List[float]:
         import torch
@@ -356,6 +363,138 @@ class RadarDetector:
         )
 
 
+@app.cls(
+    image=detector_image,
+    gpu="T4",
+    scaledown_window=120,
+    timeout=180,
+)
+class ForensicsEngine:
+    """
+    Python/PyTorch Statistical Forensics Engine:
+    - Real neural token-level perplexity (mean, min, max)
+    - Real sentence-level perplexity burstiness (std dev / coefficient of variation)
+    - GLTR-style token predictability rank buckets:
+        top-10, top-100, top-1000, >1000 (surprising/rare human choices)
+    - Lexical diversity & sentence-length entropy (numpy)
+    """
+
+    @modal.enter()
+    def load(self) -> None:
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.tokenizer = AutoTokenizer.from_pretrained(PERPLEXITY_MODEL_ID)
+        if self.tokenizer.pad_token is None:
+            self.tokenizer.pad_token = self.tokenizer.eos_token
+        self.model = AutoModelForCausalLM.from_pretrained(PERPLEXITY_MODEL_ID)
+        self.model.to(self.device)
+        self.model.eval()
+
+    def _compute_text_metrics(self, text: str) -> Dict[str, Any]:
+        import math
+        import torch
+
+        enc = self.tokenizer(text, return_tensors="pt", truncation=True, max_length=1024)
+        input_ids = enc["input_ids"].to(self.device)
+        if input_ids.size(1) < 4:
+            return {"perplexity": 0.0, "top10": 0.0, "top100": 0.0, "top1000": 0.0, "gt1000": 0.0, "tokenCount": 0}
+
+        with torch.no_grad():
+            outputs = self.model(input_ids=input_ids, labels=input_ids)
+            loss = float(outputs.loss.item())
+            logits = outputs.logits[0, :-1, :]  # predict next token
+            targets = input_ids[0, 1:]
+
+            # Compute exact rank of each true next token (GLTR forensics!)
+            true_logits = logits.gather(1, targets.unsqueeze(1))
+            ranks = (logits > true_logits).sum(dim=1)  # 0-indexed rank
+            n = max(1, int(ranks.numel()))
+            top10 = float((ranks < 10).sum().item()) / n * 100.0
+            top100 = float(((ranks >= 10) & (ranks < 100)).sum().item()) / n * 100.0
+            top1000 = float(((ranks >= 100) & (ranks < 1000)).sum().item()) / n * 100.0
+            gt1000 = float((ranks >= 1000).sum().item()) / n * 100.0
+
+        ppl = math.exp(min(loss, 20.0))
+        return {
+            "perplexity": round(ppl, 2),
+            "top10": round(top10, 1),
+            "top100": round(top100, 1),
+            "top1000": round(top1000, 1),
+            "gt1000": round(gt1000, 1),
+            "tokenCount": n,
+        }
+
+    @modal.method()
+    def analyze(self, text: str) -> Dict[str, Any]:
+        import math
+        import numpy as np
+        import torch
+
+        qualifying_text, q_words, ex_words = _extract_qualifying_prose(text)
+        sentences = _split_sentences(qualifying_text)[:80]
+        doc_metrics = self._compute_text_metrics(qualifying_text[:4000])
+
+        sentence_ppls: List[float] = []
+        sentence_details: List[Dict[str, Any]] = []
+        for s in sentences:
+            if len(s.split()) < 6:
+                continue
+            enc = self.tokenizer(s, return_tensors="pt", truncation=True, max_length=256)
+            ids = enc["input_ids"].to(self.device)
+            if ids.size(1) < 4:
+                continue
+            with torch.no_grad():
+                loss = float(self.model(input_ids=ids, labels=ids).loss.item())
+            sppl = round(math.exp(min(loss, 20.0)), 2)
+            sentence_ppls.append(sppl)
+            sentence_details.append({"text": s, "perplexity": sppl})
+
+        if sentence_ppls:
+            arr = np.array(sentence_ppls, dtype=np.float64)
+            mean_ppl = float(np.mean(arr))
+            std_ppl = float(np.std(arr))
+            min_ppl = float(np.min(arr))
+            max_ppl = float(np.max(arr))
+            burstiness_cv = float(std_ppl / mean_ppl) if mean_ppl > 0 else 0.0
+        else:
+            mean_ppl = doc_metrics["perplexity"]
+            std_ppl = 0.0
+            min_ppl = doc_metrics["perplexity"]
+            max_ppl = doc_metrics["perplexity"]
+            burstiness_cv = 0.0
+
+        # Lexical entropy over word lengths
+        word_lengths = [len(w) for w in re.findall(r"[A-Za-z]+", qualifying_text)]
+        if word_lengths:
+            _, counts = np.unique(word_lengths, return_counts=True)
+            probs = counts / counts.sum()
+            length_entropy = float(-np.sum(probs * np.log2(probs + 1e-12)))
+        else:
+            length_entropy = 0.0
+
+        return {
+            "qualifyingWords": q_words,
+            "excludedWords": ex_words,
+            "documentPerplexity": doc_metrics["perplexity"],
+            "meanSentencePerplexity": round(mean_ppl, 2),
+            "perplexityBurstinessStd": round(std_ppl, 2),
+            "perplexityBurstinessCV": round(burstiness_cv, 2),
+            "minSentencePerplexity": round(min_ppl, 2),
+            "maxSentencePerplexity": round(max_ppl, 2),
+            "wordLengthEntropy": round(length_entropy, 2),
+            "tokenRankBuckets": {
+                "top10": doc_metrics["top10"],
+                "top100": doc_metrics["top100"],
+                "top1000": doc_metrics["top1000"],
+                "surprisingGt1000": doc_metrics["gt1000"],
+                "tokensAnalyzed": doc_metrics["tokenCount"],
+            },
+            "mostPredictableSentences": sorted(sentence_details, key=lambda x: x["perplexity"])[:5],
+        }
+
+
 @app.function(
     image=gateway_image,
     secrets=[modal.Secret.from_name("humanize-workspace-secrets")],
@@ -383,7 +522,8 @@ def fastapi_app():
             "app": APP_NAME,
             "groq_configured": bool(os.environ.get("GROQ_API_KEY", "").strip()),
             "detectors": [DESKLIB_MODEL_ID, RADAR_MODEL_ID],
-            "pipeline": "dual-stage + qualifying-prose + overlapping-sliding-window",
+            "forensics": True,
+            "pipeline": "dual-stage + neural-perplexity-gltr + sliding-window",
         }
 
     @web.get("/v1/models")
@@ -440,10 +580,12 @@ def fastapi_app():
 
         desklib = DesklibDetector()
         radar = RadarDetector()
+        forensics_engine = ForensicsEngine()
 
-        primary_res, radar_res = await asyncio.gather(
-            desklib.score_text.remote.aio(req.text),
-            radar.score_text.remote.aio(req.text),
+        primary_res, radar_res, forensics_res = await asyncio.gather(
+            asyncio.wait_for(desklib.score_text.remote.aio(req.text), timeout=110.0),
+            asyncio.wait_for(radar.score_text.remote.aio(req.text), timeout=110.0),
+            asyncio.wait_for(forensics_engine.analyze.remote.aio(req.text), timeout=110.0),
             return_exceptions=True,
         )
 
@@ -474,6 +616,7 @@ def fastapi_app():
         return {
             **best,
             "detectors": detectors,
+            "forensics": forensics_res if isinstance(forensics_res, dict) else None,
         }
 
     return web

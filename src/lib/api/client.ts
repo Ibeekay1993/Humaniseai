@@ -139,11 +139,32 @@ export interface LocalDocumentAnalysis {
   }>;
 }
 
+export interface NeuralForensics {
+  qualifyingWords: number;
+  excludedWords: number;
+  documentPerplexity: number;
+  meanSentencePerplexity: number;
+  perplexityBurstinessStd: number;
+  perplexityBurstinessCV: number;
+  minSentencePerplexity: number;
+  maxSentencePerplexity: number;
+  wordLengthEntropy: number;
+  tokenRankBuckets: {
+    top10: number;
+    top100: number;
+    top1000: number;
+    surprisingGt1000: number;
+    tokensAnalyzed: number;
+  };
+  mostPredictableSentences: Array<{ text: string; perplexity: number }>;
+}
+
 export interface DetectionReportResponse {
   scannedAt: string;
   wordsAnalyzed: number;
   totalWords: number;
   providers: DetectorProviderResult[];
+  forensics?: NeuralForensics | null;
   localAnalysis: LocalDocumentAnalysis;
   caution: string;
 }

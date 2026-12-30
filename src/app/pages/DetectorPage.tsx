@@ -606,9 +606,70 @@ export function DetectorPage() {
               </div>
             )}
 
-            {/* TAB 2: Readability & Style */}
+            {/* TAB 2: Readability & Neural Forensics */}
             {activeTab === 'readability' && (
-              <div className="grid gap-4 md:grid-cols-2">
+              <div className="space-y-4">
+                {report.forensics && (
+                  <Card className="space-y-4 p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold">Neural Perplexity &amp; Predictability Forensics</h3>
+                        <p className="text-[11px] text-muted-foreground">
+                          Computed token-by-token on qualifying prose ({report.forensics.tokenRankBuckets.tokensAnalyzed} tokens analyzed).
+                        </p>
+                      </div>
+                      <Badge variant="soft">Python GPU Forensics</Badge>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+                      {[
+                        { k: 'Document Perplexity', v: report.forensics.documentPerplexity },
+                        { k: 'Burstiness (Std Dev)', v: report.forensics.perplexityBurstinessStd },
+                        { k: 'Burstiness Ratio (CV)', v: report.forensics.perplexityBurstinessCV },
+                        { k: 'Word Length Entropy', v: `${report.forensics.wordLengthEntropy} bits` },
+                      ].map((m) => (
+                        <div key={m.k} className="rounded-lg border bg-muted/30 p-3">
+                          <div className="text-muted-foreground">{m.k}</div>
+                          <div className="mt-1 text-lg font-bold tabular-nums">{m.v}</div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <p className="text-xs font-semibold">Token Predictability Distribution (GLTR buckets)</p>
+                      <div className="flex h-3 w-full overflow-hidden rounded-full bg-muted">
+                        <div style={{ width: `${report.forensics.tokenRankBuckets.top10}%` }} className="bg-amber-500" title="Top-10 predictable" />
+                        <div style={{ width: `${report.forensics.tokenRankBuckets.top100}%` }} className="bg-amber-300" title="Top-100" />
+                        <div style={{ width: `${report.forensics.tokenRankBuckets.top1000}%` }} className="bg-emerald-300" title="Top-1000" />
+                        <div style={{ width: `${report.forensics.tokenRankBuckets.surprisingGt1000}%` }} className="bg-emerald-600" title=">1000 surprising" />
+                      </div>
+                      <div className="flex flex-wrap gap-3 text-[11px] text-muted-foreground">
+                        <span>Top-10: <strong className="text-foreground">{report.forensics.tokenRankBuckets.top10}%</strong></span>
+                        <span>Top-100: <strong className="text-foreground">{report.forensics.tokenRankBuckets.top100}%</strong></span>
+                        <span>Top-1000: <strong className="text-foreground">{report.forensics.tokenRankBuckets.top1000}%</strong></span>
+                        <span>Surprising (&gt;1000): <strong className="text-emerald-700 dark:text-emerald-300">{report.forensics.tokenRankBuckets.surprisingGt1000}%</strong></span>
+                      </div>
+                    </div>
+
+                    {report.forensics.mostPredictableSentences.length > 0 && (
+                      <div className="space-y-2 border-t pt-3">
+                        <p className="text-xs font-semibold">Most predictable sentences (lowest perplexity)</p>
+                        <ul className="space-y-1.5">
+                          {report.forensics.mostPredictableSentences.map((item, i) => (
+                            <li key={i} className="flex items-start justify-between gap-3 rounded-lg bg-muted/40 p-2.5 text-xs">
+                              <span className="leading-relaxed">{item.text}</span>
+                              <Badge variant="outline" className="shrink-0 font-mono text-[10px]">
+                                PPL {item.perplexity}
+                              </Badge>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </Card>
+                )}
+
+                <div className="grid gap-4 md:grid-cols-2">
                 <Card className="space-y-3 p-5">
                   <h3 className="text-sm font-bold">Readability &amp; Rhythm Metrics</h3>
                   <dl className="grid grid-cols-2 gap-3 text-xs">
@@ -660,6 +721,7 @@ export function DetectorPage() {
                     )}
                   </div>
                 </Card>
+              </div>
               </div>
             )}
 

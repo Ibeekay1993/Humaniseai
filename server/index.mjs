@@ -891,32 +891,36 @@ async function runModalDetector(text) {
     const json = await res.json();
     const latencyMs = Date.now() - started;
     const rawList = Array.isArray(json.detectors) && json.detectors.length ? json.detectors : [json];
+    const forensics = json.forensics ?? null;
 
-    return rawList.map((d) => {
-      if (d.status === 'error') {
+    return {
+      providers: rawList.map((d) => {
+        if (d.status === 'error') {
+          return {
+            provider: d.provider || 'primary',
+            name: d.name || 'AI Writing Detector',
+            status: 'error',
+            message: d.message || 'Analysis unavailable.',
+          };
+        }
         return {
           provider: d.provider || 'primary',
           name: d.name || 'AI Writing Detector',
-          status: 'error',
-          message: d.message || 'Analysis unavailable.',
+          status: 'ok',
+          modelVersion: d.modelVersion || 'dual-sliding-window',
+          scannedAt: new Date().toISOString(),
+          latencyMs,
+          classification: d.classification ?? null,
+          aiProbability: typeof d.overallAiProbability === 'number' ? d.overallAiProbability : null,
+          humanProbability: typeof d.overallAiProbability === 'number' ? 1 - d.overallAiProbability : null,
+          mixedProbability: null,
+          confidenceCategory: d.confidenceCategory ?? null,
+          summary: d.summary ?? null,
+          sentences: Array.isArray(d.sentences) ? d.sentences : [],
         };
-      }
-      return {
-        provider: d.provider || 'primary',
-        name: d.name || 'AI Writing Detector',
-        status: 'ok',
-        modelVersion: d.modelVersion || 'dual-sliding-window',
-        scannedAt: new Date().toISOString(),
-        latencyMs,
-        classification: d.classification ?? null,
-        aiProbability: typeof d.overallAiProbability === 'number' ? d.overallAiProbability : null,
-        humanProbability: typeof d.overallAiProbability === 'number' ? 1 - d.overallAiProbability : null,
-        mixedProbability: null,
-        confidenceCategory: d.confidenceCategory ?? null,
-        summary: d.summary ?? null,
-        sentences: Array.isArray(d.sentences) ? d.sentences : [],
-      };
-    });
+      }),
+      forensics,
+    };
   } catch {
     return [
       {
@@ -1168,12 +1172,24 @@ const server = http.createServer(async (req, res) => {
       if (requested.includes('modal')) tasks.push(runModalDetector(text));
 
       const rawResults = await Promise.all(tasks);
-      const providers = rawResults.flat();
+      let forensics = null;
+      const providers = [];
+      for (const r of rawResults) {
+        if (r && typeof r === 'object' && Array.isArray(r.providers)) {
+          providers.push(...r.providers);
+          if (r.forensics) forensics = r.forensics;
+        } else if (Array.isArray(r)) {
+          providers.push(...r);
+        } else if (r) {
+          providers.push(r);
+        }
+      }
       return sendJson(res, 200, {
         scannedAt: new Date().toISOString(),
         wordsAnalyzed: localAnalysis.documentStats.qualifyingWords,
         totalWords: localAnalysis.documentStats.totalWords,
         providers,
+        forensics,
         localAnalysis,
         caution:
           'AI detectors can produce false positives, especially on formal academic writing and non-native English. Treat every score as an indicator requiring human review, never proof of misconduct.',
