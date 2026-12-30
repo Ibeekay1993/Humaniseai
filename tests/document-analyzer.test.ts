@@ -39,4 +39,22 @@ describe('Local zero-API document analyzer', () => {
     expect(res.styleSignals.formulaicPhrases.some((f: { phrase: string }) => f.phrase === 'furthermore')).toBe(true);
     expect(res.disclaimer).toMatch(/NOT an AI detector/i);
   });
+
+  it('detects structural AI-writing tells without falsely flagging plain prose', () => {
+    const text = [
+      'It is not just a faster build tool, but a workflow upgrade, underscoring strong execution.',
+      'This could potentially help teams ship — faster than before — with fewer retries.',
+      'I hope this helps with your revision.',
+      'We restarted the worker and measured response times across 40 requests.',
+    ].join(' ');
+    const res = analyzeDocumentLocally(text);
+    const sents = res.styleSignals.sentences;
+    expect(sents[0].reasons.some((r: string) => r.includes('Negative parallelism'))).toBe(true);
+    expect(sents[0].reasons.some((r: string) => r.includes('Trailing participial'))).toBe(true);
+    expect(sents[1].reasons.some((r: string) => r.includes('Stacked qualifier'))).toBe(true);
+    expect(sents[1].reasons.some((r: string) => r.includes('Multiple em-dashes'))).toBe(true);
+    expect(sents[2].reasons.some((r: string) => r.includes('chatbot residue'))).toBe(true);
+    expect(sents[3].signalLevel).toBe('low');
+    expect(sents[3].reasons).toEqual([]);
+  });
 });

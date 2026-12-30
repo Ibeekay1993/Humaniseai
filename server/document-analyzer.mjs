@@ -33,6 +33,41 @@ const FORMULAIC_PHRASES = [
   'on the other hand',
   'plays an important role',
   'ongoing evaluation',
+  'enduring',
+  'intricate',
+  'tapestry',
+  'testament to',
+  'at its core',
+  'what really matters',
+  'serves as',
+  'stands as',
+  "here's the thing",
+  "let's dive in",
+  "i'm not saying",
+  'that is the real win',
+];
+
+const STRUCTURAL_TELL_RULES = [
+  {
+    regex: /\bnot (?:just|only|merely|simply)\b[^.?!]{1,90}\b(?:but|rather)\b/i,
+    reason: 'Negative parallelism ("not just X, but Y")',
+    weight: 0.28,
+  },
+  {
+    regex: /,\s*(?:highlighting|underscoring|reflecting|symbolizing|showcasing|emphasizing|illustrating|reinforcing)\b/i,
+    reason: 'Trailing participial commentary (", highlighting/underscoring…")',
+    weight: 0.22,
+  },
+  {
+    regex: /\b(?:could potentially|might potentially|may potentially|might arguably|could arguably|arguably may)\b/i,
+    reason: 'Stacked qualifier / double hedge',
+    weight: 0.2,
+  },
+  {
+    regex: /\b(?:great question|you(?:'re| are) absolutely right|i hope this helps|let me know if you(?:'d| would) like|as an ai)\b/i,
+    reason: 'Possible chatbot residue phrase',
+    weight: 0.35,
+  },
 ];
 
 const COMMON_TYPO_PATTERNS = [
@@ -367,6 +402,18 @@ export function analyzeDocumentLocally(rawText) {
         reasons.push(`Contains formulaic phrase "${phrase}"`);
         signalStrength += 0.28;
       }
+    }
+
+    for (const rule of STRUCTURAL_TELL_RULES) {
+      if (rule.regex.test(s)) {
+        reasons.push(rule.reason);
+        signalStrength += rule.weight;
+      }
+    }
+
+    if ((s.match(/—|\s--\s/g) ?? []).length >= 2) {
+      reasons.push('Multiple em-dashes chaining clauses');
+      signalStrength += 0.16;
     }
 
     if (PASSIVE_REGEX.test(s)) {
