@@ -17,6 +17,7 @@ import {
   chooseModelChain,
   chunkProseBlocks,
   countWords,
+  normalizeTypography,
   PARA_SEP,
   splitProtectedAndProse,
   verifyRewriteIntegrity,
@@ -105,13 +106,18 @@ async function runChunkedRewrite({ text, system, temperature, expandFactor, rout
     const group = chunks[i];
     const joined = group.length === 1 ? group[0].text : group.map((g) => g.text).join(PARA_SEP);
     const wc = countWords(joined);
-    const maxTokens = Math.min(2600, Math.max(384, Math.ceil(wc * 1.75 * expandFactor)));
+    // Generous ceiling so reasoning models (e.g. gpt-oss-120b fallback) never truncate output
+    const maxTokens = Math.min(4096, Math.max(1600, Math.ceil(wc * 3.0 * expandFactor)));
     const sys = group.length > 1 ? `${system}\nKeep every [[HW_PARA_SEP]] delimiter on its own line in exact order.` : system;
+    const minAcceptableWords = routing.mode === 'shorten' ? Math.max(5, Math.floor(wc * 0.25)) : Math.floor(wc * 0.6);
 
     let out = null;
     for (const m of chain) {
       try {
-        out = await callModalChat({ system: sys, user: joined, model: m, temperature, maxTokens });
+        const candidate = await callModalChat({ system: sys, user: joined, model: m, temperature, maxTokens });
+        // Reject truncated completions (e.g. reasoning-token exhaustion) and retry next model
+        if (wc >= 30 && countWords(candidate) < minAcceptableWords) continue;
+        out = candidate;
         chosenModel = m;
         break;
       } catch (err) {
@@ -121,16 +127,17 @@ async function runChunkedRewrite({ text, system, temperature, expandFactor, rout
     }
     if (!out) throw Object.assign(new Error('Rewriting engine is temporarily busy. Please try again.'), { status: 429 });
 
-    // Optional Pass 2 polish on modest Balanced/Max Humanizer runs
-    if (routing.tool === 'humanizer' && (routing.rewriteLevel === 'balanced' || routing.rewriteLevel === 'max') && totalWords <= 1800 && chosenModel === 'qwen/qwen3.8-27b') {
+    // Optional Pass 2 rhythm & anti-template refinement on Max Humanizer runs using Qwen
+    if (routing.tool === 'humanizer' && routing.rewriteLevel === 'max' && totalWords <= 1800 && chosenModel === 'qwen/qwen3.8-27b') {
       try {
         const polishSys = buildPolishSystem({ multiParagraph: group.length > 1 });
-        const polished = await callModalChat({ system: polishSys, user: out, model: 'openai/gpt-oss-120b', temperature: 0.45, maxTokens });
-        if (polished) out = polished;
+        const polished = await callModalChat({ system: polishSys, user: out, model: 'qwen/qwen3.8-27b', temperature: 0.72, maxTokens });
+        if (polished && countWords(polished) >= minAcceptableWords) out = polished;
       } catch {
         // Keep strong Pass 1 output silently
       }
     }
+    out = normalizeTypography(out);
 
     if (group.length === 1) {
       finalOutputs[group[0].idx] = out;

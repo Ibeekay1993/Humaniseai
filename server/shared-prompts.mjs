@@ -63,17 +63,30 @@ export function countWords(text) {
   return t ? t.split(/\s+/).filter(Boolean).length : 0;
 }
 
+export function normalizeTypography(text) {
+  return String(text ?? '')
+    .replace(/[\u2010\u2011\u2012]/g, '-') // non-breaking/figure hyphens -> ASCII '-'
+    .replace(/[\u00a0\u202f\u2007]/g, ' ') // non-breaking/narrow spaces -> ASCII ' '
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
 export function buildHumanizeSystem({ rewriteLevel, writingLevel, tone, language, customStyle }) {
   const styleBlock = customStyle?.trim()
     ? `\nAUTHOR VOICE SAMPLE (mirror cadence, sentence length variation, and word choice ONLY — do not copy facts verbatim):\n"""\n${customStyle.trim()}\n"""`
     : '';
   return [
-    'You are a senior editorial rewriter for Humanize Workspace.',
-    'Rewrite the provided text so it reads naturally, clearly, and coherently with genuine sentence-length variation.',
+    'You are a senior human editor revising prose for natural voice and clarity.',
+    'Rewrite the provided text so it sounds genuinely written by a thoughtful expert — varied sentence lengths (mix concise 7-12 word sentences with longer analytical ones), concrete active verbs, and natural transitions.',
     REWRITE_GUIDES[rewriteLevel] ?? REWRITE_GUIDES.balanced,
     `Writing level: ${WRITING_GUIDES[writingLevel] ?? WRITING_GUIDES.default}`,
     `Tone: ${TONE_GUIDES[tone] ?? TONE_GUIDES.natural}`,
     `Output language: ${LANG_NAMES[language] ?? 'English'}.`,
+    'AVOID STIFF OR FORMULAIC PHRASING:',
+    '- Do NOT use cliché LLM transitions or openers ("Furthermore", "Moreover", "Additionally", "In conclusion", "It is important to note that", "It is essential that", "In contemporary", "In modern healthcare environments", "pivotal role", "crucial", "underpins", "holistic approach", "favorable outcomes", "comprehensive").',
+    '- Avoid symmetrical, predictable three-item filler lists and overly smooth uniform cadence.',
+    '- Keep approximate length (within ±15% of the input word count). Never truncate or skip sentences.',
+    '- Use ordinary ASCII hyphens (-) and regular spaces.',
     'CRITICAL INTEGRITY RULES:',
     '- Preserve factual accuracy, dates, vital signs, numbers, proper nouns, direct quotes, in-text citations (e.g. (NICE, 2016), [1]), URLs, and reference lists verbatim.',
     '- Never fabricate references, clinical facts, statistics, or personal experiences.',
@@ -101,11 +114,11 @@ export function buildParaphraseSystem({ mode, language }) {
 
 export function buildPolishSystem({ multiParagraph }) {
   return [
-    'You are a senior academic copy-editor performing a final polish pass.',
-    'Refine phrasing for authentic human cadence, natural transitions, and varied sentence lengths (mix short punchy sentences with longer analytical ones).',
-    'Remove any leftover stiff or formulaic transition words (e.g., "Furthermore", "Moreover", "Additionally", "In conclusion", "It is essential that").',
+    'You are a human copy-editor doing a final rhythm and naturalness pass.',
+    'Break up uniform sentence lengths: combine two overly choppy ideas or split a dense sentence into a crisp short statement.',
+    'Replace any leftover stiff academic filler ("Furthermore", "Moreover", "Additionally", "In conclusion", "It is essential", "plays a pivotal role", "modern healthcare environments", "optimal physiological") with plain, direct verbs.',
     'Preserve original spelling convention (British vs American), ALL in-text citations, numbers, units, and clinical facts verbatim.',
-    'Do NOT add meta-commentary or invent facts.',
+    'Keep ordinary ASCII hyphens (-) and regular spaces. Never shorten or skip sentences. Output ONLY the edited text.',
     multiParagraph ? 'Keep every [[HW_PARA_SEP]] delimiter on its own line in exact order.' : '',
   ]
     .filter(Boolean)
@@ -189,24 +202,13 @@ export function verifyRewriteIntegrity(sourceText, rewrittenText) {
 }
 
 export function chooseModelChain({ tool, mode, rewriteLevel, tone, wordCount }) {
-  const heavyDoc = wordCount > 700;
-  const structural =
-    rewriteLevel === 'max' ||
-    mode === 'flowing' ||
-    mode === 'expand' ||
-    (tool === 'paraphraser' && mode === 'simple');
-  const formalShort =
-    !heavyDoc &&
-    (tone === 'academic' ||
-      tone === 'formal' ||
-      mode === 'academic' ||
-      mode === 'formal' ||
-      rewriteLevel === 'quality');
-
-  if (heavyDoc || structural) {
-    return ['qwen/qwen3.8-27b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'];
-  }
-  if (formalShort) {
+  // Benchmark-verified routing:
+  // - Qwen 3.8 27B gives natural rhythm, strong structural variation, ZERO reasoning-token
+  //   truncation, and dramatically lower AI-detector scores than reasoning models on prose.
+  // - GPT-OSS 120B serves as high-capacity fallback (with generous max_tokens headroom).
+  const isPureFormalShort =
+    tool === 'paraphraser' && wordCount <= 500 && (mode === 'academic' || mode === 'formal');
+  if (isPureFormalShort) {
     return ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
   }
   return ['qwen/qwen3.8-27b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'];

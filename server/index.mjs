@@ -33,6 +33,7 @@ import {
   CHUNK_TARGET_WORDS,
   chunkProseBlocks,
   countWords,
+  normalizeTypography,
   PARA_SEP,
   splitProtectedAndProse,
   verifyRewriteIntegrity,
@@ -412,23 +413,27 @@ async function callChunkedRewrite({ text, system, temperature, expandFactor = 1.
     const group = chunks[i];
     const joined = group.length === 1 ? group[0].text : group.map((g) => g.text).join(PARA_SEP);
     const wc = countWords(joined);
-    const maxTokens = Math.min(2600, Math.max(384, Math.ceil(wc * 1.75 * expandFactor)));
+    // Generous ceiling so reasoning models never truncate output
+    const maxTokens = Math.min(4096, Math.max(1600, Math.ceil(wc * 3.0 * expandFactor)));
     const groupSystem =
       group.length > 1
         ? `${system}\nKeep every [[HW_PARA_SEP]] delimiter on its own line in exact order.`
         : system;
+    const minAcceptableWords = routing.mode === 'shorten' ? Math.max(5, Math.floor(wc * 0.25)) : Math.floor(wc * 0.6);
 
     let result = null;
     let lastErr = null;
     for (const candidateModel of smartChain) {
       try {
-        result = await callSingleChunk({
+        const res = await callSingleChunk({
           system: groupSystem,
           user: joined,
           temperature,
           maxTokens,
           modelOverride: candidateModel || null,
         });
+        if (wc >= 30 && countWords(res.text) < minAcceptableWords) continue;
+        result = res;
         break;
       } catch (err) {
         lastErr = err;
@@ -444,15 +449,11 @@ async function callChunkedRewrite({ text, system, temperature, expandFactor = 1.
     let finalChunkText = result.text;
     let finalChunkModel = result.model;
 
-    // Two-Pass Editorial Refinement Pipeline (hidden from user!):
-    // On Humanizer Balanced/Max runs with modest chunk sizes, Pass 1 (Qwen 3.8 27B)
-    // restructures syntax & breaks uniform rhythm, and Pass 2 (GPT-OSS 120B) polishes
-    // academic fluency & locks original terminology/spelling. Degrades cleanly on 429.
     const enableTwoPass =
       cfg.ok &&
       (cfg.provider === 'modal' || cfg.provider === 'groq') &&
       routing.tool === 'humanizer' &&
-      (routing.rewriteLevel === 'balanced' || routing.rewriteLevel === 'max') &&
+      routing.rewriteLevel === 'max' &&
       totalWords <= 1800 &&
       result.model === 'qwen/qwen3.8-27b';
 
@@ -463,18 +464,19 @@ async function callChunkedRewrite({ text, system, temperature, expandFactor = 1.
         const polished = await callSingleChunk({
           system: polishSystem,
           user: result.text,
-          temperature: 0.45,
+          temperature: 0.72,
           maxTokens,
-          modelOverride: 'openai/gpt-oss-120b',
+          modelOverride: 'qwen/qwen3.8-27b',
         });
-        if (polished?.text?.trim()) {
+        if (polished?.text?.trim() && countWords(polished.text) >= minAcceptableWords) {
           finalChunkText = polished.text.trim();
-          finalChunkModel = 'qwen/qwen3.8-27b -> openai/gpt-oss-120b';
+          finalChunkModel = 'qwen/qwen3.8-27b (2-pass)';
         }
       } catch {
         // Keep strong Pass 1 output silently if Pass 2 hits rate limit
       }
     }
+    finalChunkText = normalizeTypography(finalChunkText);
 
     if (group.length === 1) {
       finalOutputs[group[0].idx] = finalChunkText;
