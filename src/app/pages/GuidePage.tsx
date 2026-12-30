@@ -28,7 +28,7 @@ export function GuidePage() {
           <h2>1. Humanize</h2>
         </div>
         <ul className="list-disc space-y-1.5 pl-5 text-sm leading-relaxed text-muted-foreground">
-          <li>Paste text or upload a <strong>.pdf, .docx, .txt, or .md</strong> file — there is no word-count cap.</li>
+          <li>Paste text or upload a <strong>.pdf, .docx, .txt, or .md</strong> file (up to <strong>3,000 words</strong> per run).</li>
           <li>Long documents are automatically split into balanced chunks, while headings, cover metadata, tables, and reference lists stay untouched verbatim.</li>
           <li>Choose <strong>Quality</strong> (light polish), <strong>Balanced</strong> (two-pass natural rewrite), or <strong>Max</strong> (deep restructuring).</li>
           <li>Toggle <strong>Custom style</strong> to paste a sample of your own writing so output mirrors your cadence.</li>

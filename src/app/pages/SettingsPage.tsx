@@ -170,7 +170,7 @@ export function SettingsPage() {
           </p>
           <div className="flex flex-wrap gap-2 pt-1">
             <Badge variant="success">Auto-routing enabled</Badge>
-            <Badge variant="soft">Zero word cap</Badge>
+            <Badge variant="soft">Up to 3,000 words / run</Badge>
             <Badge variant="outline">Citation &amp; figure guard active</Badge>
           </div>
         </Card>

@@ -39,9 +39,9 @@ export function HistoryPage() {
   return (
     <section className="mx-auto max-w-6xl space-y-6 px-4 py-10 sm:px-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Writing History</h1>
+        <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Writing History</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Saved locally (or privately in Supabase when connected). Only drafts you click Save on appear here.
+          Saved privately in this browser (or in your account when cloud sync is enabled). Only drafts you click Save on appear here.
         </p>
       </div>
 

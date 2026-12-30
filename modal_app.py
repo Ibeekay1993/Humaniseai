@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import modal
 
 APP_NAME = "humanize-workspace-api"
+# Non-commercial license inherited from Vicuna — replace or remove before charging users
 RADAR_MODEL_ID = "TrustSafeAI/RADAR-Vicuna-7B"
 DESKLIB_MODEL_ID = "desklib/ai-text-detector-v1.01"
 PERPLEXITY_MODEL_ID = "gpt2"
@@ -559,7 +560,8 @@ def fastapi_app():
     def verify_bearer(authorization: Optional[str]) -> None:
         expected = os.environ.get("PROXY_TOKEN", "").strip()
         if not expected:
-            return
+            # Fail closed: never allow unauthenticated access if secret is missing
+            raise HTTPException(status_code=503, detail="Gateway authentication is not configured")
         if not authorization or authorization.strip() != f"Bearer {expected}":
             raise HTTPException(status_code=401, detail="Unauthorized Modal gateway request")
 

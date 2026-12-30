@@ -389,6 +389,32 @@ export async function fetchUsageSummary(): Promise<UsageSummary> {
   return invokeEdgeFunction<UsageSummary>('get-usage', { method: 'GET' });
 }
 
+const LOCAL_HISTORY_KEY = 'hw_saved_history_v1';
+
+function readBrowserHistory(): WritingProject[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeBrowserHistory(items: WritingProject[]): void {
+  try {
+    localStorage.setItem(LOCAL_HISTORY_KEY, JSON.stringify(items.slice(0, 100)));
+  } catch {
+    // Storage quota full or unavailable — ignore silently
+  }
+}
+
+function wordCountSimple(text: string): number {
+  const t = text.trim();
+  return t ? t.split(/\s+/).filter(Boolean).length : 0;
+}
+
 export async function fetchWritingHistory(): Promise<WritingProject[]> {
   if (isSupabaseConfigured && supabase) {
     const { data } = await supabase.auth.getSession();
@@ -397,8 +423,13 @@ export async function fetchWritingHistory(): Promise<WritingProject[]> {
       return res.projects ?? [];
     }
   }
-  const res = await localFetch<{ projects: WritingProject[] }>('/api/history');
-  return res.projects ?? [];
+  try {
+    const res = await localFetch<{ projects: WritingProject[] }>('/api/history');
+    if (Array.isArray(res.projects) && res.projects.length > 0) return res.projects;
+  } catch {
+    // Fallback to browser localStorage
+  }
+  return readBrowserHistory();
 }
 
 export async function saveWritingProject(input: {
@@ -419,11 +450,35 @@ export async function saveWritingProject(input: {
       return res.project;
     }
   }
-  const res = await localFetch<{ project: WritingProject }>('/api/history', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-  return res.project;
+  try {
+    const res = await localFetch<{ project: WritingProject }>('/api/history', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    if (res?.project?.id) return res.project;
+  } catch {
+    // Stateless serverless deployment without Supabase — save in browser localStorage
+  }
+  const now = new Date().toISOString();
+  const title =
+    input.title?.trim() ||
+    input.sourceText.trim().split(/\s+/).slice(0, 8).join(' ') ||
+    `${input.tool} draft`;
+  const project: WritingProject = {
+    id: crypto.randomUUID(),
+    tool: input.tool,
+    mode: input.mode,
+    title,
+    source_text: input.sourceText,
+    output_text: input.outputText,
+    source_word_count: wordCountSimple(input.sourceText),
+    output_word_count: wordCountSimple(input.outputText),
+    settings: input.settings,
+    created_at: now,
+    updated_at: now,
+  };
+  writeBrowserHistory([project, ...readBrowserHistory()]);
+  return project;
 }
 
 export async function deleteWritingProject(id: string): Promise<void> {
@@ -435,7 +490,12 @@ export async function deleteWritingProject(id: string): Promise<void> {
       return;
     }
   }
-  await localFetch(`/api/history/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  try {
+    await localFetch(`/api/history/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  } catch {
+    // Stateless serverless deployment — ignore remote delete error
+  }
+  writeBrowserHistory(readBrowserHistory().filter((item) => item.id !== id));
 }
 
 export async function fetchUsageTransactions(): Promise<UsageTransaction[]> {

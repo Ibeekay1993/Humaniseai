@@ -24,6 +24,102 @@ import {
 } from '../../server/shared-prompts.mjs';
 
 const INTER_CHUNK_DELAY_MS = 1000;
+const MAX_WORDS_PER_RUN = 3000;
+const MAX_CHARS_PER_RUN = 24000;
+const MAX_EXTRACT_BYTES = 10 * 1024 * 1024;
+const RATE_WINDOW_MS = 10 * 60 * 1000;
+const RATE_LIMITS = {
+  rewrite: 20, // /humanize + /paraphrase combined per IP per 10 min
+  detect: 12,  // /detect per IP per 10 min
+  analyze: 30, // /analyze-document + /extract-document per IP per 10 min
+};
+
+// Best-effort per-instance sliding window limiter (pair with Turnstile/Auth for strict global limits)
+const ipBuckets = new Map();
+
+function getClientIp(event) {
+  const h = event.headers ?? {};
+  const nf = h['x-nf-client-connection-ip'] || h['X-Nf-Client-Connection-Ip'];
+  if (nf) return String(nf).trim();
+  const fwd = h['x-forwarded-for'] || h['X-Forwarded-For'] || '';
+  return String(fwd).split(',')[0].trim() || 'unknown';
+}
+
+function checkRateLimit(event, bucketName) {
+  const max = RATE_LIMITS[bucketName] ?? 20;
+  const now = Date.now();
+  const key = `${bucketName}:${getClientIp(event)}`;
+  const prev = (ipBuckets.get(key) ?? []).filter((ts) => now - ts < RATE_WINDOW_MS);
+  if (prev.length >= max) {
+    const retryAfterSec = Math.max(1, Math.ceil((RATE_WINDOW_MS - (now - prev[0])) / 1000));
+    return { allowed: false, retryAfterSec };
+  }
+  prev.push(now);
+  ipBuckets.set(key, prev);
+  if (ipBuckets.size > 2000) {
+    for (const [k, v] of ipBuckets.entries()) {
+      if (!v.some((ts) => now - ts < RATE_WINDOW_MS)) ipBuckets.delete(k);
+    }
+  }
+  return { allowed: true };
+}
+
+function enforceTextLimit(text) {
+  if (text.length > MAX_CHARS_PER_RUN) {
+    return jsonResp(413, {
+      error: 'TEXT_TOO_LONG',
+      message: `Text exceeds the ${MAX_CHARS_PER_RUN.toLocaleString()} character limit per run. Please split your document into smaller sections.`,
+    });
+  }
+  const wc = countWords(text);
+  if (wc > MAX_WORDS_PER_RUN) {
+    return jsonResp(413, {
+      error: 'WORD_LIMIT_EXCEEDED',
+      message: `Text exceeds the ${MAX_WORDS_PER_RUN.toLocaleString()} word limit per run. Please split your document into smaller sections.`,
+    });
+  }
+  return null;
+}
+
+/**
+ * Canonical Cloudflare Turnstile Siteverify gate (active whenever TURNSTILE_SECRET is set).
+ * Fails closed on network errors, missing tokens, action mismatch, or hostname mismatch.
+ */
+async function verifyTurnstileIfConfigured(event, body, expectedAction) {
+  const secret = (process.env.TURNSTILE_SECRET ?? '').trim();
+  if (!secret) return null; // Not yet enabled in Netlify env vars
+  const expectedHostnames = new Set(
+    (process.env.TURNSTILE_HOSTNAMES ?? '')
+      .split(',')
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const token = String(body?.turnstileToken ?? body?.['cf-turnstile-response'] ?? '').trim();
+  if (!token || token.length > 2048 || expectedHostnames.size === 0) {
+    return jsonResp(403, { error: 'VERIFICATION_REQUIRED', message: 'Please complete verification and try again.' });
+  }
+  try {
+    const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      signal: AbortSignal.timeout(10_000),
+      body: new URLSearchParams({
+        secret,
+        response: token,
+        remoteip: getClientIp(event),
+      }),
+    });
+    if (!r.ok) throw new Error(`siteverify ${r.status}`);
+    const result = await r.json();
+    const host = String(result?.hostname ?? '').toLowerCase();
+    if (!result?.success || result?.action !== expectedAction || !expectedHostnames.has(host)) {
+      return jsonResp(403, { error: 'VERIFICATION_FAILED', message: 'Verification failed. Please retry.' });
+    }
+    return null;
+  } catch {
+    return jsonResp(403, { error: 'VERIFICATION_FAILED', message: 'Verification unavailable. Please retry.' });
+  }
+}
 
 function getModalConfig() {
   const baseUrl = (process.env.MODAL_BASE_URL ?? '').trim().replace(/\/+$/, '');
@@ -175,7 +271,8 @@ export async function handler(event) {
         aiConfigured: cfg.ok,
         aiProvider: 'auto',
         aiModel: null,
-        wordCap: null,
+        wordCap: MAX_WORDS_PER_RUN,
+        turnstileEnabled: Boolean((process.env.TURNSTILE_SECRET ?? '').trim()),
         detectors: { gptzero: false, originality: false, copyleaks: false, modal: cfg.ok },
       });
     }
@@ -183,14 +280,23 @@ export async function handler(event) {
     const body = event.body ? JSON.parse(event.body) : {};
 
     if (path === '/analyze-document' && method === 'POST') {
+      const rl = checkRateLimit(event, 'analyze');
+      if (!rl.allowed) return jsonResp(429, { error: 'RATE_LIMITED', message: `Too many requests. Please retry in ${rl.retryAfterSec}s.` });
       const text = String(body.text ?? '').trim();
       if (!text) return jsonResp(400, { error: 'EMPTY_TEXT', message: 'Please paste text or upload a document.' });
+      const limitErr = enforceTextLimit(text);
+      if (limitErr) return limitErr;
       return jsonResp(200, analyzeDocumentLocally(text));
     }
 
     if (path === '/extract-document' && method === 'POST') {
+      const rl = checkRateLimit(event, 'analyze');
+      if (!rl.allowed) return jsonResp(429, { error: 'RATE_LIMITED', message: `Too many requests. Please retry in ${rl.retryAfterSec}s.` });
       const ext = String(body.filename ?? '').split('.').pop()?.toLowerCase() ?? '';
       const buffer = Buffer.from(String(body.contentBase64 ?? ''), 'base64');
+      if (buffer.length > MAX_EXTRACT_BYTES) {
+        return jsonResp(413, { error: 'FILE_TOO_LARGE', message: 'Uploaded file exceeds the 10 MB limit.' });
+      }
       let text = '';
       if (ext === 'txt' || ext === 'md') text = buffer.toString('utf8');
       else if (ext === 'docx') {
@@ -213,8 +319,14 @@ export async function handler(event) {
     }
 
     if (path === '/humanize' && method === 'POST') {
+      const rl = checkRateLimit(event, 'rewrite');
+      if (!rl.allowed) return jsonResp(429, { error: 'RATE_LIMITED', message: `Too many rewrite requests. Please retry in ${rl.retryAfterSec}s.` });
+      const tvErr = await verifyTurnstileIfConfigured(event, body, 'humanize');
+      if (tvErr) return tvErr;
       const text = String(body.text ?? '').trim();
       if (!text) return jsonResp(400, { error: 'EMPTY_TEXT', message: 'Please enter text to humanize.' });
+      const limitErr = enforceTextLimit(text);
+      if (limitErr) return limitErr;
       const system = buildHumanizeSystem({
         rewriteLevel: body.rewriteLevel,
         writingLevel: body.writingLevel,
@@ -248,8 +360,14 @@ export async function handler(event) {
     }
 
     if (path === '/paraphrase' && method === 'POST') {
+      const rl = checkRateLimit(event, 'rewrite');
+      if (!rl.allowed) return jsonResp(429, { error: 'RATE_LIMITED', message: `Too many paraphrase requests. Please retry in ${rl.retryAfterSec}s.` });
+      const tvErr = await verifyTurnstileIfConfigured(event, body, 'paraphrase');
+      if (tvErr) return tvErr;
       const text = String(body.text ?? '').trim();
       if (!text) return jsonResp(400, { error: 'EMPTY_TEXT', message: 'Please enter text to paraphrase.' });
+      const limitErr = enforceTextLimit(text);
+      if (limitErr) return limitErr;
       const mode = body.mode ?? 'standard';
       const system = buildParaphraseSystem({ mode, language: body.language });
       const temp = mode === 'academic' || mode === 'formal' ? 0.35 : mode === 'expand' ? 0.65 : 0.5;
@@ -278,8 +396,14 @@ export async function handler(event) {
     }
 
     if (path === '/detect' && method === 'POST') {
+      const rl = checkRateLimit(event, 'detect');
+      if (!rl.allowed) return jsonResp(429, { error: 'RATE_LIMITED', message: `Too many scan requests. Please retry in ${rl.retryAfterSec}s.` });
+      const tvErr = await verifyTurnstileIfConfigured(event, body, 'detect');
+      if (tvErr) return tvErr;
       const text = String(body.text ?? '').trim();
       if (!text) return jsonResp(400, { error: 'EMPTY_TEXT', message: 'Please provide text to scan.' });
+      const limitErr = enforceTextLimit(text);
+      if (limitErr) return limitErr;
       const localAnalysis = analyzeDocumentLocally(text);
       const cfg = getModalConfig();
       let providers = [];
