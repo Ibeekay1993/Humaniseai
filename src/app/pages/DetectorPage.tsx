@@ -1,0 +1,800 @@
+import { useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import {
+  AlertTriangle,
+  BookOpen,
+  CheckCircle2,
+  ChevronDown,
+  FileSearch,
+  FileUp,
+  Info,
+  Loader2,
+  Printer,
+  Repeat2,
+  ShieldAlert,
+  SlidersHorizontal,
+  Sparkles,
+} from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Card } from '@/components/ui/input';
+import {
+  extractDocumentFile,
+  runAIDetection,
+  runDocumentAnalysis,
+  type DetectionReportResponse,
+  type DetectorProviderResult,
+} from '@/lib/api/client';
+import { countWords } from '@/lib/validation/schemas';
+import { cn, formatNumber } from '@/lib/utils';
+
+type ReportTab = 'highlights' | 'readability' | 'citations' | 'proofreading' | 'sections';
+
+const NURSING_EXCERPT_SAMPLE = `1. Introduction
+
+Homeostasis is the regulation of the body's internal environment so that the cells and organs can work efficiently. Negative feedback means that when there is a change, the receptor detects this, sends info to the control centre, which then makes the effector work against the change (Hall and Hall 2021; Waugh and Grant 2022). If this regulation process is disturbed, then abnormalities in one area can cause problems in another, leading to deterioration.
+
+3. Pathophysiology of Homeostatic Disruption
+
+In adults, core temperature is commonly maintained within approximately 36.5 to 37.5°C any anything higher can result in an emergency, although it varies with time of day, activity and measurement site (Hall and Hall, 2021; Waugh and Grant, 2022). Thermoregulation of a human boy depends on temperature receptors, central integration and effector responses, with peripheral thermoreceptors in the skin and central receptors transmitting information to the central nervous system, particularly the hypothalamus (Tansey and Johnson, 2015).
+
+Furthermore, it is essential that clinical observations are interpreted together. In conclusion, ongoing evaluation remains limited without reviewing the full clinical picture (NICE, 2016).
+
+References
+
+Hall, J.E. and Hall, M.E. (2021) Guyton and Hall textbook of medical physiology. 14th edn. Philadelphia: Elsevier.
+
+National Institute for Health and Care Excellence (NICE) (2016) Hypothermia: prevention and management in adults having surgery. Clinical guideline CG65. Available at: https://www.nice.org.uk/guidance/cg65
+
+Tansey, E.A. and Johnson, C.D. (2015) 'Recent advances in thermoregulation', Advances in Physiology Education, 39(3), pp. 139-148. Available at: https://doi.org/10.1152/advan.00126.2014`;
+
+function ProviderCard({ p }: { p: DetectorProviderResult }) {
+  const aiPct = typeof p.aiProbability === 'number' ? Math.round(p.aiProbability * 100) : null;
+  const displayName = p.provider === 'modal' ? 'AI Writing Detector' : p.name;
+  return (
+    <Card className="flex flex-col justify-between p-4">
+      <div className="space-y-2">
+        <div className="flex items-start justify-between gap-2">
+          <h3 className="text-sm font-semibold leading-snug">{displayName}</h3>
+          {p.status === 'ok' ? (
+            <Badge variant="success" className="shrink-0 whitespace-nowrap">Live result</Badge>
+          ) : p.status === 'scanning' ? (
+            <Badge variant="soft" className="shrink-0 whitespace-nowrap inline-flex items-center gap-1">
+              <Loader2 className="h-3 w-3 animate-spin" /> Scanning GPU…
+            </Badge>
+          ) : p.status === 'not_configured' ? (
+            <Badge variant="outline" className="shrink-0 whitespace-nowrap">Not configured</Badge>
+          ) : (
+            <Badge variant="destructive" className="shrink-0 whitespace-nowrap">Unavailable</Badge>
+          )}
+        </div>
+
+        {p.status === 'ok' && aiPct !== null ? (
+          <div>
+            <p className="text-3xl font-extrabold tabular-nums">
+              {aiPct}% <span className="text-xs font-medium text-muted-foreground">AI likelihood</span>
+            </p>
+            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                className={cn(
+                  'h-full rounded-full transition-all',
+                  aiPct >= 65 ? 'bg-amber-500' : aiPct >= 30 ? 'bg-emerald-500' : 'bg-emerald-600',
+                )}
+                style={{ width: `${aiPct}%` }}
+              />
+            </div>
+            <p className="mt-2 text-xs text-muted-foreground">
+              Class: <strong className="capitalize text-foreground">{p.classification ?? 'n/a'}</strong>
+              {p.confidenceCategory && ` · Confidence: ${p.confidenceCategory}`}
+            </p>
+            {p.summary && <p className="mt-1 text-[11px] leading-snug text-muted-foreground">{p.summary}</p>}
+          </div>
+        ) : (
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            {p.message
+              ? p.message
+              : p.status === 'not_configured'
+                ? 'Provider not configured.'
+                : 'Analysis unavailable.'}
+          </p>
+        )}
+      </div>
+
+      <div className="mt-3 flex items-center justify-between border-t pt-2.5 text-[10px] text-muted-foreground">
+        <span>{p.status === 'ok' ? 'Sliding-window analysis' : 'Estimate only'}</span>
+      </div>
+    </Card>
+  );
+}
+
+export function DetectorPage() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const incomingState = location.state as { text?: string; fromTool?: string } | null;
+
+  const [text, setText] = useState(incomingState?.text ?? '');
+  const [filename, setFilename] = useState<string | null>(
+    incomingState?.fromTool ? `From ${incomingState.fromTool}` : null,
+  );
+  const [activeTab, setActiveTab] = useState<ReportTab>('highlights');
+  const [highlightSource, setHighlightSource] = useState<'provider' | 'local'>('provider');
+  const [showPaidProviders, setShowPaidProviders] = useState(false);
+  const [selectedSentenceIdx, setSelectedSentenceIdx] = useState<number | null>(null);
+  const [isScanning, setIsScanning] = useState(false);
+  const [isExtracting, setIsExtracting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [report, setReport] = useState<DetectionReportResponse | null>(null);
+
+  useEffect(() => {
+    if (incomingState?.text && incomingState.text !== text) {
+      setText(incomingState.text);
+      setFilename(incomingState.fromTool ? `From ${incomingState.fromTool}` : null);
+      setReport(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incomingState?.text]);
+
+  const wc = countWords(text);
+
+  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError(null);
+    setIsExtracting(true);
+    try {
+      const res = await extractDocumentFile(file);
+      if (!res.text.trim()) {
+        setError(`No selectable text found inside ${file.name}.`);
+        return;
+      }
+      setFilename(res.filename);
+      setText(res.text);
+      setReport(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not read document.');
+    } finally {
+      setIsExtracting(false);
+    }
+  };
+
+  const handleRunReview = async () => {
+    if (!text.trim()) {
+      setError('Paste text or upload a PDF, DOCX, TXT, or MD file first.');
+      return;
+    }
+    setError(null);
+    setIsScanning(true);
+    setSelectedSentenceIdx(null);
+    try {
+      // 1) Instant (<20ms) Zero-API local review so user sees results immediately!
+      const localAnalysis = await runDocumentAnalysis(text);
+      setReport({
+        scannedAt: new Date().toISOString(),
+        wordsAnalyzed: localAnalysis.documentStats.qualifyingWords,
+        totalWords: localAnalysis.documentStats.totalWords,
+        localAnalysis,
+        providers: [
+          {
+            provider: 'modal',
+            name: 'AI Writing Detector',
+            status: 'scanning',
+            message: 'Analyzing qualifying prose with overlapping sliding windows…',
+          },
+        ],
+        caution:
+          'AI detectors can produce false positives, especially on formal academic writing and non-native English. Treat every score as an indicator requiring human review, never proof of misconduct.',
+      });
+
+      // 2) Live Modal RADAR GPU + optional configured third-party detectors
+      const res = await runAIDetection(text);
+      setReport(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Document analysis failed.');
+    } finally {
+      setIsScanning(false);
+    }
+  };
+
+  const sendToTool = (tool: 'humanizer' | 'paraphraser', snippet: string) => {
+    navigate(`/${tool}`, {
+      state: {
+        project: {
+          id: '',
+          tool,
+          mode: tool === 'humanizer' ? 'balanced' : 'academic',
+          title: 'Selected passage',
+          source_text: snippet,
+          output_text: '',
+          source_word_count: countWords(snippet),
+          output_word_count: 0,
+          settings: { tone: 'academic' },
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      },
+    });
+  };
+
+  const liveProviderWithSentences =
+    report?.providers.find((p) => p.status === 'ok' && (p.sentences?.length ?? 0) > 0) ?? null;
+  const usingProviderHighlights = Boolean(liveProviderWithSentences && highlightSource === 'provider');
+
+  const selectedSentence =
+    report && selectedSentenceIdx !== null && !usingProviderHighlights
+      ? report.localAnalysis.styleSignals.sentences[selectedSentenceIdx] ?? null
+      : null;
+  const selectedProviderSentence =
+    liveProviderWithSentences && selectedSentenceIdx !== null && usingProviderHighlights
+      ? liveProviderWithSentences.sentences?.[selectedSentenceIdx] ?? null
+      : null;
+
+  return (
+    <section className="dot-grid-bg min-h-[calc(100vh-4rem)] px-4 pb-16 pt-10 sm:px-6 sm:pt-12">
+      <div className="mx-auto max-w-6xl space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Check AI</h1>
+          {report && (
+            <Button variant="outline" size="sm" onClick={() => window.print()} className="print:hidden">
+              <Printer className="h-4 w-4" /> Export PDF
+            </Button>
+          )}
+        </div>
+
+        {/* Input / Upload card */}
+        <Card className="overflow-hidden shadow-editor print:hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b bg-card px-4 py-3 sm:px-5">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".pdf,.docx,.txt,.md"
+                className="hidden"
+                onChange={handleUpload}
+              />
+              <Button type="button" variant="outline" size="sm" onClick={() => fileRef.current?.click()} disabled={isExtracting}>
+                {isExtracting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileUp className="h-3.5 w-3.5" />}
+                Upload PDF / DOCX / TXT
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setFilename('Nursing-Case-Study-Excerpt.txt');
+                  setText(NURSING_EXCERPT_SAMPLE);
+                  setReport(null);
+                  setError(null);
+                }}
+              >
+                <Sparkles className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" />
+                Load sample excerpt
+              </Button>
+              {filename && <Badge variant="secondary">{filename}</Badge>}
+            </div>
+
+            <div className="flex items-center gap-3 text-xs">
+              <span className="font-medium tabular-nums">{formatNumber(wc)} words</span>
+              <Button variant="brand" size="sm" onClick={handleRunReview} disabled={isScanning || !text.trim()}>
+                {isScanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileSearch className="h-3.5 w-3.5" />}
+                {isScanning ? 'Analyzing…' : 'Run Document Review'}
+              </Button>
+            </div>
+          </div>
+
+          <textarea
+            aria-label="Document review input"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="Paste your full essay, case study, or research paper here — or upload a .pdf, .docx, .txt, or .md file above."
+            rows={8}
+            className="w-full resize-y bg-transparent p-5 text-sm leading-relaxed focus:outline-none"
+          />
+        </Card>
+
+        {error && (
+          <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">
+            {error}
+          </div>
+        )}
+
+        {report && (
+          <div className="space-y-6">
+            {/* Concise caution strip (full guidance lives on /guide) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-2.5 text-xs text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
+              <span className="inline-flex items-center gap-2">
+                <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>
+                  Estimates only — review before deciding. {formatNumber(report.wordsAnalyzed)} qualifying / {formatNumber(report.totalWords)} total words.
+                </span>
+              </span>
+              <a href="/guide" className="font-semibold underline">How to interpret</a>
+            </div>
+
+            {/* Dual-stage Free AI Detector section */}
+            {(() => {
+              const builtInProviders = report.providers.filter(
+                (p) => p.provider === 'modal' || p.provider === 'primary' || p.provider === 'paraphrase',
+              );
+              const paidProviders = report.providers.filter(
+                (p) => p.provider !== 'modal' && p.provider !== 'primary' && p.provider !== 'paraphrase',
+              );
+              const configuredPaid = paidProviders.filter((p) => p.status !== 'not_configured');
+              return (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-base font-bold">AI Detection &amp; Writing Review</h2>
+                    <span className="text-xs text-muted-foreground">
+                      Dual-stage sliding-window analysis · No word cap
+                    </span>
+                  </div>
+                  <div className="grid gap-4 md:grid-cols-3">
+                    {builtInProviders.map((p) => (
+                      <ProviderCard key={p.provider} p={p} />
+                    ))}
+                    <Card className="flex flex-col justify-between p-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-sm font-semibold">Academic Diagnostics</h3>
+                          <Badge variant="success">Instant</Badge>
+                        </div>
+                        <p className="text-xs leading-relaxed text-muted-foreground">
+                          Qualifying prose split, readability, burstiness, formulaic phrases, citation↔reference
+                          matching, and proofreading flags.
+                        </p>
+                      </div>
+                      <p className="mt-3 border-t pt-2.5 text-[10px] text-muted-foreground">
+                        {report.localAnalysis.styleSignals.elevatedSentenceCount} elevated ·{' '}
+                        {report.localAnalysis.styleSignals.moderateSentenceCount} moderate stylistic sentences
+                      </p>
+                    </Card>
+                  </div>
+
+                  {configuredPaid.length > 0 && (
+                    <div className="grid gap-4 sm:grid-cols-3">
+                      {configuredPaid.map((p) => (
+                        <ProviderCard key={p.provider} p={p} />
+                      ))}
+                    </div>
+                  )}
+
+                  {paidProviders.length > configuredPaid.length && (
+                    <div className="hidden" aria-hidden="true">
+                      <button
+                        type="button"
+                        onClick={() => setShowPaidProviders((s) => !s)}
+                        className="flex w-full items-center justify-between px-4 py-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+                      >
+                        <span>Optional third-party detectors</span>
+                        <ChevronDown className={cn('h-4 w-4 transition-transform', showPaidProviders && 'rotate-180')} />
+                      </button>
+                      {showPaidProviders && (
+                        <div className="grid gap-4 border-t p-4 sm:grid-cols-3">
+                          {paidProviders
+                            .filter((p) => p.status === 'not_configured')
+                            .map((p) => (
+                              <ProviderCard key={p.provider} p={p} />
+                            ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* Qualifying Prose Overview Stats */}
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              {[
+                { label: 'Total Words', value: formatNumber(report.localAnalysis.documentStats.totalWords) },
+                { label: 'Qualifying Prose', value: formatNumber(report.localAnalysis.documentStats.qualifyingWords) },
+                { label: 'Excluded (Refs/Tables)', value: formatNumber(report.localAnalysis.documentStats.excludedWords) },
+                { label: 'Citations Found', value: formatNumber(report.localAnalysis.citations.inTextCount) },
+                { label: 'Proofreading Flags', value: formatNumber(report.localAnalysis.proofreading.length) },
+              ].map((stat) => (
+                <Card key={stat.label} className="p-4">
+                  <p className="text-[11px] font-medium text-muted-foreground">{stat.label}</p>
+                  <p className="mt-1 text-2xl font-extrabold tabular-nums">{stat.value}</p>
+                </Card>
+              ))}
+            </div>
+
+            {/* Local Report Tabs */}
+            <div className="flex flex-wrap gap-1.5 rounded-xl border bg-card p-1.5 shadow-sm print:hidden">
+              {(
+                [
+                  { id: 'highlights', label: 'Document & Highlights' },
+                  { id: 'readability', label: 'Readability & Style' },
+                  { id: 'citations', label: `Citations (${report.localAnalysis.citations.inTextCount})` },
+                  { id: 'proofreading', label: `Proofreading (${report.localAnalysis.proofreading.length})` },
+                  { id: 'sections', label: 'Prose Map' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={cn(
+                    'rounded-lg px-3.5 py-2 text-xs font-medium transition-colors',
+                    activeTab === tab.id
+                      ? 'bg-primary text-primary-foreground'
+                      : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                  )}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {/* TAB 1: Document & Sentence Highlights */}
+            {activeTab === 'highlights' && (
+              <div className="grid gap-5 lg:grid-cols-3">
+                <Card className="p-5 lg:col-span-2">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+                    <div>
+                      <h3 className="text-sm font-bold">
+                        {usingProviderHighlights
+                          ? 'AI Writing Detector — Sentence Highlights'
+                          : 'Qualifying Prose — Local Stylistic Signals'}
+                      </h3>
+                      <p className="text-[11px] text-muted-foreground">
+                        {usingProviderHighlights
+                          ? 'Highlighted sentences scored >= 65% in overlapping sliding windows. Estimates are not proof of authorship.'
+                          : report.localAnalysis.disclaimer}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                      {liveProviderWithSentences && (
+                        <div className="flex rounded-lg border bg-muted/40 p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHighlightSource('provider');
+                              setSelectedSentenceIdx(null);
+                            }}
+                            className={cn(
+                              'rounded-md px-2 py-1 text-[10px] font-semibold transition-colors',
+                              highlightSource === 'provider' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground',
+                            )}
+                          >
+                            {liveProviderWithSentences.name}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHighlightSource('local');
+                              setSelectedSentenceIdx(null);
+                            }}
+                            className={cn(
+                              'rounded-md px-2 py-1 text-[10px] font-semibold transition-colors',
+                              highlightSource === 'local' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground',
+                            )}
+                          >
+                            Local Signals
+                          </button>
+                        </div>
+                      )}
+                      {!usingProviderHighlights && (
+                        <>
+                          <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200">
+                            Elevated ({report.localAnalysis.styleSignals.elevatedSentenceCount})
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200">
+                            Moderate ({report.localAnalysis.styleSignals.moderateSentenceCount})
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 text-sm leading-relaxed">
+                    {usingProviderHighlights
+                      ? liveProviderWithSentences!.sentences!.map((s, idx) => {
+                          const pct = typeof s.aiProbability === 'number' ? Math.round(s.aiProbability * 100) : null;
+                          return (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => setSelectedSentenceIdx(idx)}
+                              className={cn(
+                                'mr-1 inline rounded px-1 py-0.5 text-left transition-colors',
+                                s.flagged
+                                  ? 'bg-amber-100/95 hover:bg-amber-200/90 dark:bg-amber-900/50 dark:hover:bg-amber-800/60'
+                                  : pct !== null && pct >= 35
+                                    ? 'bg-emerald-100/80 hover:bg-emerald-200/70 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60'
+                                    : 'hover:bg-muted',
+                                selectedSentenceIdx === idx && 'ring-2 ring-brand-500',
+                              )}
+                            >
+                              {s.text}{' '}
+                            </button>
+                          );
+                        })
+                      : report.localAnalysis.styleSignals.sentences.map((s) => (
+                          <button
+                            key={s.index}
+                            type="button"
+                            onClick={() => setSelectedSentenceIdx(s.index)}
+                            className={cn(
+                              'mr-1 inline rounded px-1 py-0.5 text-left transition-colors',
+                              s.signalLevel === 'elevated' &&
+                                'bg-amber-100/90 hover:bg-amber-200/80 dark:bg-amber-900/40 dark:hover:bg-amber-800/50',
+                              s.signalLevel === 'moderate' &&
+                                'bg-emerald-100/75 hover:bg-emerald-200/70 dark:bg-emerald-950/70 dark:hover:bg-emerald-900/60',
+                              s.signalLevel === 'low' && 'hover:bg-muted',
+                              selectedSentenceIdx === s.index && 'ring-2 ring-brand-500',
+                            )}
+                          >
+                            {s.text}{' '}
+                          </button>
+                        ))}
+                  </div>
+                </Card>
+
+                <Card className="h-fit space-y-4 p-5">
+                  <h3 className="text-sm font-bold">Passage Inspector</h3>
+                  {selectedProviderSentence ? (
+                    <div className="space-y-3">
+                      <Badge variant={selectedProviderSentence.flagged ? 'soft' : 'secondary'}>
+                        {typeof selectedProviderSentence.aiProbability === 'number'
+                          ? `${Math.round(selectedProviderSentence.aiProbability * 100)}% AI likelihood`
+                          : selectedProviderSentence.flagged
+                            ? 'Flagged'
+                            : 'Low signal'}
+                      </Badge>
+                      <p className="rounded-lg bg-muted/60 p-3 text-xs leading-relaxed">
+                        {selectedProviderSentence.text}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Scored via overlapping sliding-window analysis. Always review carefully for meaning and citations.
+                      </p>
+                      <div className="flex flex-col gap-2 pt-2">
+                        <Button size="sm" variant="brand" onClick={() => sendToTool('humanizer', selectedProviderSentence.text)}>
+                          <SlidersHorizontal className="h-3.5 w-3.5" /> Open in Humanizer
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={() => sendToTool('paraphraser', selectedProviderSentence.text)}>
+                          <Repeat2 className="h-3.5 w-3.5" /> Open in Paraphraser
+                        </Button>
+                      </div>
+                    </div>
+                  ) : selectedSentence ? (
+                    <div className="space-y-3">
+                      <Badge
+                        variant={
+                          selectedSentence.signalLevel === 'elevated'
+                            ? 'warning'
+                            : selectedSentence.signalLevel === 'moderate'
+                              ? 'soft'
+                              : 'secondary'
+                        }
+                        className="capitalize"
+                      >
+                        {selectedSentence.signalLevel} stylistic signal · {selectedSentence.wordCount} words
+                      </Badge>
+                      <p className="rounded-lg bg-muted/60 p-3 text-xs leading-relaxed">
+                        {selectedSentence.text}
+                      </p>
+                      <div className="space-y-1">
+                        <p className="text-[11px] font-semibold">Observable signals:</p>
+                        {selectedSentence.reasons.length > 0 ? (
+                          <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
+                            {selectedSentence.reasons.map((r, idx) => (
+                              <li key={idx}>{r}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-xs text-muted-foreground">No formulaic patterns detected in this sentence.</p>
+                        )}
+                      </div>
+                      <div className="flex flex-col gap-2 pt-2">
+                        <Button size="sm" variant="brand" onClick={() => sendToTool('humanizer', selectedSentence.text)}>
+                          <SlidersHorizontal className="h-3.5 w-3.5" /> Open in Humanizer
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={() => sendToTool('paraphraser', selectedSentence.text)}>
+                          <Repeat2 className="h-3.5 w-3.5" /> Open in Paraphraser
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      Click any sentence in the highlighted document to inspect its stylistic signals or send it straight
+                      to the Humanizer or Paraphraser.
+                    </p>
+                  )}
+                </Card>
+              </div>
+            )}
+
+            {/* TAB 2: Readability & Style */}
+            {activeTab === 'readability' && (
+              <div className="grid gap-4 md:grid-cols-2">
+                <Card className="space-y-3 p-5">
+                  <h3 className="text-sm font-bold">Readability &amp; Rhythm Metrics</h3>
+                  <dl className="grid grid-cols-2 gap-3 text-xs">
+                    {[
+                      { k: 'Flesch Reading Ease', v: report.localAnalysis.readability.fleschReadingEase },
+                      { k: 'Flesch-Kincaid Grade', v: report.localAnalysis.readability.fleschKincaidGrade },
+                      { k: 'Avg Sentence Length', v: `${report.localAnalysis.readability.avgSentenceLength} words` },
+                      { k: 'Length Std. Deviation', v: `${report.localAnalysis.readability.sentenceLengthStdDev}` },
+                      { k: 'Burstiness Ratio', v: report.localAnalysis.readability.burstinessRatio },
+                      { k: 'Passive Voice Est.', v: `${report.localAnalysis.readability.passiveVoicePercent}%` },
+                      { k: 'Vocabulary Richness', v: report.localAnalysis.readability.typeTokenRatio },
+                    ].map((row) => (
+                      <div key={row.k} className="rounded-lg border bg-muted/30 p-3">
+                        <dt className="text-muted-foreground">{row.k}</dt>
+                        <dd className="mt-1 text-lg font-bold tabular-nums">{row.v}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </Card>
+
+                <Card className="space-y-4 p-5">
+                  <div>
+                    <h3 className="text-sm font-bold">Formulaic / Transition Phrases</h3>
+                    {report.localAnalysis.styleSignals.formulaicPhrases.length === 0 ? (
+                      <p className="mt-2 text-xs text-muted-foreground">None of the tracked transitional clichés were found.</p>
+                    ) : (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {report.localAnalysis.styleSignals.formulaicPhrases.map((h) => (
+                          <Badge key={h.phrase} variant="soft">
+                            {h.phrase} ×{h.count}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="border-t pt-3">
+                    <h3 className="text-sm font-bold">Repeated Sentence Openers (3+)</h3>
+                    {report.localAnalysis.styleSignals.repeatedStarters.length === 0 ? (
+                      <p className="mt-2 text-xs text-muted-foreground">Good opener variety — no starter repeated 3+ times.</p>
+                    ) : (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {report.localAnalysis.styleSignals.repeatedStarters.map((r) => (
+                          <Badge key={r.word} variant="outline">
+                            &ldquo;{r.word}&rdquo; ×{r.count}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </Card>
+              </div>
+            )}
+
+            {/* TAB 3: Citations & References */}
+            {activeTab === 'citations' && (
+              <div className="grid gap-4 md:grid-cols-2">
+                <Card className="space-y-3 p-5">
+                  <div className="flex items-center justify-between">
+                    <h3 className="flex items-center gap-1.5 text-sm font-bold">
+                      <BookOpen className="h-4 w-4 text-primary" /> Citation Audit
+                    </h3>
+                    <Badge variant={report.localAnalysis.citations.commaConsistent ? 'success' : 'warning'}>
+                      {report.localAnalysis.citations.commaConsistent ? 'Comma style consistent' : 'Mixed comma style'}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Found {report.localAnalysis.citations.inTextCount} in-text citations ({report.localAnalysis.citations.uniqueInTextCount} unique) and{' '}
+                    {report.localAnalysis.citations.referenceCount} reference entries.
+                  </p>
+                  {report.localAnalysis.citations.styleIssues.length > 0 && (
+                    <div className="space-y-1.5 border-t pt-3">
+                      <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">Style inconsistencies:</p>
+                      {report.localAnalysis.citations.styleIssues.map((iss, i) => (
+                        <div key={i} className="rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-xs dark:border-amber-900 dark:bg-amber-950/40">
+                          <code className="font-mono font-semibold">{iss.excerpt}</code> — {iss.message}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {report.localAnalysis.citations.unmatchedCitations.length > 0 && (
+                    <div className="space-y-1.5 border-t pt-3">
+                      <p className="text-xs font-semibold text-destructive">Unmatched in-text citations:</p>
+                      {report.localAnalysis.citations.unmatchedCitations.map((c, i) => (
+                        <p key={i} className="text-xs text-muted-foreground">• {c.message}</p>
+                      ))}
+                    </div>
+                  )}
+                </Card>
+
+                <Card className="space-y-3 p-5">
+                  <h3 className="text-sm font-bold">Reference List Check</h3>
+                  {report.localAnalysis.citations.referenceCount === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      No separate &ldquo;References&rdquo; section detected in the submitted text.
+                    </p>
+                  ) : (
+                    <>
+                      <p className="text-xs text-muted-foreground">
+                        References missing DOI/URL: <strong>{report.localAnalysis.citations.referencesWithoutLinkCount}</strong>
+                      </p>
+                      {report.localAnalysis.citations.uncitedReferences.length > 0 && (
+                        <div className="space-y-1.5">
+                          <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">Uncited references:</p>
+                          {report.localAnalysis.citations.uncitedReferences.map((r, i) => (
+                            <p key={i} className="rounded-lg border p-2 text-xs text-muted-foreground">{r.text}</p>
+                          ))}
+                        </div>
+                      )}
+                      {report.localAnalysis.citations.uncitedReferences.length === 0 && (
+                        <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300">
+                          <CheckCircle2 className="h-4 w-4" /> Every detected reference appears cited in prose.
+                        </div>
+                      )}
+                    </>
+                  )}
+                </Card>
+              </div>
+            )}
+
+            {/* TAB 4: Proofreading */}
+            {activeTab === 'proofreading' && (
+              <Card className="space-y-3 p-5">
+                <h3 className="text-sm font-bold">Proofreading &amp; Likely Typo Flags</h3>
+                {report.localAnalysis.proofreading.length === 0 ? (
+                  <p className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300">
+                    <CheckCircle2 className="h-4 w-4" /> No duplicate words or common typo patterns detected.
+                  </p>
+                ) : (
+                  <ul className="space-y-2">
+                    {report.localAnalysis.proofreading.map((item, idx) => (
+                      <li key={idx} className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs dark:border-amber-900 dark:bg-amber-950/30">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                        <div className="space-y-1">
+                          <p>
+                            Flagged <code className="rounded bg-amber-200/70 px-1 font-mono font-semibold dark:bg-amber-900/60">{item.match}</code> → suggestion:{' '}
+                            <code className="rounded bg-emerald-100 px-1 font-mono font-semibold text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200">{item.suggestion}</code>
+                          </p>
+                          <p className="text-muted-foreground">{item.message}</p>
+                          <p className="font-mono text-[11px] text-muted-foreground">…{item.excerpt}…</p>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Card>
+            )}
+
+            {/* TAB 5: Qualifying Prose Map */}
+            {activeTab === 'sections' && (
+              <Card className="overflow-x-auto p-5">
+                <h3 className="mb-3 text-sm font-bold">Document Section Segmentation</h3>
+                <table className="w-full min-w-[520px] text-left text-xs">
+                  <thead>
+                    <tr className="border-b text-muted-foreground">
+                      <th className="py-2 pr-3 font-semibold">#</th>
+                      <th className="py-2 pr-3 font-semibold">Section</th>
+                      <th className="py-2 pr-3 font-semibold">Type</th>
+                      <th className="py-2 pr-3 font-semibold">Words</th>
+                      <th className="py-2 font-semibold">Qualifying Prose?</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {report.localAnalysis.sections.map((s) => (
+                      <tr key={s.index}>
+                        <td className="py-2 pr-3 tabular-nums text-muted-foreground">{s.index + 1}</td>
+                        <td className="max-w-[260px] truncate py-2 pr-3 font-medium">{s.heading}</td>
+                        <td className="py-2 pr-3 capitalize text-muted-foreground">{s.type.replace(/_/g, ' ')}</td>
+                        <td className="py-2 pr-3 tabular-nums">{s.wordCount}</td>
+                        <td className="py-2">
+                          <Badge variant={s.qualifying ? 'success' : 'outline'}>
+                            {s.qualifying ? 'Included' : 'Excluded'}
+                          </Badge>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <p className="mt-3 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <Info className="h-3.5 w-3.5" /> Matches academic reporting convention: cover metadata, figures/tables, and reference lists are excluded from prose analysis.
+                </p>
+              </Card>
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

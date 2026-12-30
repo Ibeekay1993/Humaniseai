@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+dist-ssr/
+
+# Local secrets & environment (NEVER commit!)
+.env
+.env.local
+.env.*.local
+.env.production
+!.env.example
+
+# Local runtime data & logs
+server/data/
+*.log
+npm-debug.log*
+
+# Netlify & Supabase local state
+.netlify/
+supabase/.temp/
+supabase/.branches/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,127 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 48 25% 98%;
+    --foreground: 155 18% 12%;
+    --card: 0 0% 100%;
+    --card-foreground: 155 18% 12%;
+    --primary: 160 84% 30%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 150 14% 94%;
+    --secondary-foreground: 155 20% 16%;
+    --muted: 48 16% 94%;
+    --muted-foreground: 155 8% 42%;
+    --accent: 152 60% 93%;
+    --accent-foreground: 162 78% 20%;
+    --destructive: 0 72% 50%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 150 12% 86%;
+    --input: 150 12% 83%;
+    --ring: 160 84% 32%;
+    --radius: 0.75rem;
+    --dot-color: rgba(6, 78, 59, 0.09);
+    --surface-header: #121a16;
+    --surface-header-fg: #f8faf9;
+  }
+
+  .dark {
+    color-scheme: dark;
+    --background: 158 22% 6%;
+    --foreground: 150 18% 93%;
+    --card: 158 18% 10%;
+    --card-foreground: 150 18% 93%;
+    --primary: 158 68% 46%;
+    --primary-foreground: 160 40% 6%;
+    --secondary: 158 14% 15%;
+    --secondary-foreground: 150 18% 90%;
+    --muted: 158 14% 14%;
+    --muted-foreground: 152 10% 62%;
+    --accent: 160 36% 16%;
+    --accent-foreground: 154 68% 78%;
+    --destructive: 0 68% 58%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 158 14% 20%;
+    --input: 158 14% 22%;
+    --ring: 158 68% 46%;
+    --dot-color: rgba(209, 250, 229, 0.07);
+    --surface-header: #0b110e;
+    --surface-header-fg: #f8faf9;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html {
+    font-family: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, sans-serif;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+}
+
+.dot-grid-bg {
+  background-image: radial-gradient(var(--dot-color) 1.2px, transparent 1.2px);
+  background-size: 28px 28px;
+}
+
+.diff-added {
+  background-color: rgba(16, 185, 129, 0.16);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.dark .diff-added {
+  background-color: rgba(52, 211, 153, 0.22);
+}
+
+.diff-removed {
+  background-color: rgba(239, 68, 68, 0.14);
+  color: inherit;
+  text-decoration: line-through;
+  text-decoration-color: rgba(239, 68, 68, 0.65);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.dark .diff-removed {
+  background-color: rgba(248, 113, 113, 0.2);
+}
+
+textarea::-webkit-scrollbar,
+.custom-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+textarea::-webkit-scrollbar-track,
+.custom-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+textarea::-webkit-scrollbar-thumb,
+.custom-scroll::-webkit-scrollbar-thumb {
+  background: hsl(var(--border));
+  border-radius: 9999px;
+}
+
+@media print {
+  header,
+  footer {
+    display: none !important;
+  }
+  .dot-grid-bg {
+    background-image: none !important;
+  }
+  body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+}
