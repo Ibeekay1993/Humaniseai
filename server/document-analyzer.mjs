@@ -440,14 +440,53 @@ export function analyzeDocumentLocally(rawText) {
       moderateSentenceCount: sentenceSignals.filter((s) => s.signalLevel === 'moderate').length,
       sentences: sentenceSignals,
     },
-    sections: sections.map((s) => ({
-      index: s.index,
-      type: s.type,
-      heading: s.heading,
-      wordCount: s.wordCount,
-      qualifying: s.qualifying,
-      preview: s.text.slice(0, 140),
-    })),
+    sections: sections.map((s) => {
+      if (!s.qualifying) {
+        return {
+          index: s.index,
+          type: s.type,
+          heading: s.heading,
+          wordCount: s.wordCount,
+          qualifying: s.qualifying,
+          preview: s.text.slice(0, 140),
+          sentenceCount: 0,
+          avgSentenceLength: 0,
+          burstinessCV: 0,
+          formulaicCount: 0,
+          riskLevel: 'low',
+        };
+      }
+      const pSents = splitSentences(s.text);
+      const pLens = pSents.map((sent) => countWords(sent)).filter((n) => n > 0);
+      const pAvg = pLens.length ? pLens.reduce((a, b) => a + b, 0) / pLens.length : 0;
+      const pVar = pLens.length ? pLens.reduce((sum, n) => sum + (n - pAvg) ** 2, 0) / pLens.length : 0;
+      const pCv = pAvg > 0 ? Math.sqrt(pVar) / pAvg : 0;
+      const pLower = s.text.toLowerCase();
+      let pForm = 0;
+      for (const phrase of FORMULAIC_PHRASES) {
+        if (pLower.includes(phrase)) pForm++;
+      }
+      const uniform = pLens.length >= 2 && pCv < 0.28 && pAvg >= 14;
+      const riskLevel =
+        pForm >= 2 || (pForm >= 1 && uniform)
+          ? 'elevated'
+          : pForm >= 1 || uniform
+            ? 'moderate'
+            : 'low';
+      return {
+        index: s.index,
+        type: s.type,
+        heading: s.heading,
+        wordCount: s.wordCount,
+        qualifying: s.qualifying,
+        preview: s.text.slice(0, 140),
+        sentenceCount: pLens.length,
+        avgSentenceLength: Number(pAvg.toFixed(1)),
+        burstinessCV: Number(pCv.toFixed(2)),
+        formulaicCount: pForm,
+        riskLevel,
+      };
+    }),
     citations,
     proofreading,
   };

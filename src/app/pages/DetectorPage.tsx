@@ -213,16 +213,28 @@ export function DetectorPage() {
   );
 
   const consensusCounts = useMemo(() => {
-    let both = 0;
-    let one = 0;
-    let neither = 0;
+    let ai = 0;
+    let paraphrased = 0;
+    let low = 0;
     for (const s of alignedSentences) {
-      if (s.flagCount === 2) both++;
-      else if (s.flagCount === 1) one++;
-      else neither++;
+      if (s.category === 'ai') ai++;
+      else if (s.category === 'paraphrased') paraphrased++;
+      else low++;
     }
-    return { both, one, neither };
+    return { ai, paraphrased, low };
   }, [alignedSentences]);
+
+  const hasBorderlineSignal = useMemo(() => {
+    if (!report) return false;
+    const mixedProvider = report.providers.some(
+      (p) =>
+        p.status === 'ok' &&
+        typeof p.aiProbability === 'number' &&
+        p.aiProbability >= 0.2 &&
+        p.aiProbability < 0.6,
+    );
+    return mixedProvider || consensusCounts.paraphrased > 0;
+  }, [report, consensusCounts.paraphrased]);
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -464,12 +476,14 @@ export function DetectorPage() {
 
         {report && (
           <div className="space-y-6">
-            {/* Caution strip */}
+            {/* Caution strip (includes APT-Eval borderline AI-polished warning when relevant) */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-2.5 text-xs text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
               <span className="inline-flex items-center gap-2">
                 <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
                 <span>
-                  Estimates only — never averaged into a single verdict.{' '}
+                  {hasBorderlineSignal
+                    ? 'Mixed or borderline signal: lightly polished human writing (grammar or clarity edits) can trigger false positives. '
+                    : 'Estimates only — never averaged into a single verdict. '}
                   {formatNumber(report.wordsAnalyzed)} qualifying / {formatNumber(report.totalWords)} total words.
                 </span>
               </span>
@@ -528,7 +542,7 @@ export function DetectorPage() {
                 </div>
                 <p className="mt-3 border-t pt-2.5 text-[11px] text-muted-foreground tabular-nums">
                   {hasDualScores
-                    ? `Consensus: ${consensusCounts.both} both · ${consensusCounts.one} one · ${consensusCounts.neither} low`
+                    ? `Sentences: ${consensusCounts.ai} AI · ${consensusCounts.paraphrased} paraphrased/mixed · ${consensusCounts.low} low`
                     : `${report.localAnalysis.styleSignals.elevatedSentenceCount} elevated · ${report.localAnalysis.styleSignals.moderateSentenceCount} moderate`}
                 </p>
               </Card>
@@ -649,19 +663,16 @@ export function DetectorPage() {
                           Surprising (&gt;1000)
                         </span>
                       </>
-                    ) : hasDualScores && highlightMode === 'sentences' ? (
+                    ) : highlightMode === 'sentences' ? (
                       <>
                         <span className="rounded bg-rose-200 px-2 py-0.5 text-rose-950 dark:bg-rose-950/70 dark:text-rose-200">
-                          Both flagged ({consensusCounts.both})
+                          Strong AI signal ({consensusCounts.ai})
                         </span>
                         <span className="rounded bg-amber-200 px-2 py-0.5 text-amber-950 dark:bg-amber-900/50 dark:text-amber-100">
-                          One flagged ({consensusCounts.one})
-                        </span>
-                        <span className="rounded bg-emerald-100 px-2 py-0.5 text-emerald-950 dark:bg-emerald-950/70 dark:text-emerald-200">
-                          Moderate
+                          Paraphrased / AI-polished ({consensusCounts.paraphrased})
                         </span>
                         <span className="rounded border px-2 py-0.5 text-muted-foreground">
-                          Low signal
+                          Low signal ({consensusCounts.low})
                         </span>
                       </>
                     ) : (
@@ -703,32 +714,24 @@ export function DetectorPage() {
                     </div>
                   ) : highlightMode === 'sentences' ? (
                     <div className="space-y-1 text-sm leading-relaxed">
-                      {alignedSentences.map((s, idx) => {
-                        const mod =
-                          !hasDualScores
-                            ? s.localLevel === 'moderate'
-                            : (s.primaryProb ?? 0) >= 0.35 || (s.paraphraseProb ?? 0) >= 0.35;
-                        return (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() => setSelectedSentenceIdx(idx)}
-                            className={cn(
-                              'mr-1 inline rounded px-1 py-0.5 text-left transition-colors',
-                              hasDualScores && s.flagCount === 2 &&
-                                'bg-rose-200/85 hover:bg-rose-300/80 dark:bg-rose-950/70 dark:hover:bg-rose-900/60',
-                              ((hasDualScores && s.flagCount === 1) || (!hasDualScores && s.localLevel === 'elevated')) &&
-                                'bg-amber-200/85 hover:bg-amber-300/80 dark:bg-amber-900/50 dark:hover:bg-amber-800/60',
-                              s.flagCount === 0 && mod &&
-                                'bg-emerald-100/80 hover:bg-emerald-200/70 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60',
-                              s.flagCount === 0 && !mod && 'hover:bg-muted',
-                              selectedSentenceIdx === idx && 'ring-2 ring-brand-500',
-                            )}
-                          >
-                            {s.text}{' '}
-                          </button>
-                        );
-                      })}
+                      {alignedSentences.map((s, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setSelectedSentenceIdx(idx)}
+                          className={cn(
+                            'mr-1 inline rounded px-1 py-0.5 text-left transition-colors',
+                            s.category === 'ai' &&
+                              'bg-rose-200/85 hover:bg-rose-300/80 dark:bg-rose-950/70 dark:hover:bg-rose-900/60',
+                            s.category === 'paraphrased' &&
+                              'bg-amber-200/85 hover:bg-amber-300/80 dark:bg-amber-900/50 dark:hover:bg-amber-800/60',
+                            s.category === 'low' && 'hover:bg-muted',
+                            selectedSentenceIdx === idx && 'ring-2 ring-brand-500',
+                          )}
+                        >
+                          {s.text}{' '}
+                        </button>
+                      ))}
                     </div>
                   ) : (
                     <div className="space-y-1 text-sm leading-relaxed">
@@ -759,6 +762,21 @@ export function DetectorPage() {
                   <h3 className="text-sm font-semibold">Passage Inspector</h3>
                   {selectedAligned ? (
                     <div className="space-y-3">
+                      <Badge
+                        variant={
+                          selectedAligned.category === 'ai'
+                            ? 'warning'
+                            : selectedAligned.category === 'paraphrased'
+                              ? 'soft'
+                              : 'secondary'
+                        }
+                      >
+                        {selectedAligned.category === 'ai'
+                          ? 'Strong AI signal'
+                          : selectedAligned.category === 'paraphrased'
+                            ? 'Paraphrased / AI-polished'
+                            : 'Low signal'}
+                      </Badge>
                       <div className="flex flex-wrap gap-1.5">
                         {selectedAligned.primaryProb !== null && (
                           <Badge variant={selectedAligned.primaryFlagged ? 'warning' : 'secondary'}>
@@ -779,13 +797,20 @@ export function DetectorPage() {
                       <p className="rounded-lg bg-muted/60 p-3 text-xs leading-relaxed">
                         {selectedAligned.text}
                       </p>
-                      <p className="text-xs text-muted-foreground">
-                        {selectedAligned.flagCount === 2
-                          ? 'Both independent detectors flagged this sentence. Review phrasing, evidence, and personal voice.'
-                          : selectedAligned.flagCount === 1
-                            ? 'One detector flagged this sentence — common in formal or formulaic academic prose.'
-                            : 'Low AI pattern signal across available detectors.'}
-                      </p>
+                      {selectedAligned.patternReasons.length > 0 ? (
+                        <div className="space-y-1">
+                          <p className="text-[11px] font-semibold">Observable patterns</p>
+                          <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
+                            {selectedAligned.patternReasons.map((reason, i) => (
+                              <li key={i}>{reason}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : (
+                        <p className="text-xs text-muted-foreground">
+                          No elevated predictability or formulaic patterns observed.
+                        </p>
+                      )}
                       <div className="flex flex-col gap-2 pt-1">
                         <Button size="sm" variant="brand" onClick={() => sendToTool('humanizer', selectedAligned.text)}>
                           <SlidersHorizontal className="h-3.5 w-3.5" /> Open in Humanizer
@@ -1058,14 +1083,16 @@ export function DetectorPage() {
             {activeTab === 'sections' && (
               <Card className="overflow-x-auto p-5">
                 <h3 className="mb-3 text-sm font-semibold">Document Section Segmentation</h3>
-                <table className="w-full min-w-[520px] text-left text-xs">
+                <table className="w-full min-w-[640px] text-left text-xs">
                   <thead>
                     <tr className="border-b text-muted-foreground">
                       <th className="py-2 pr-3 font-medium">#</th>
                       <th className="py-2 pr-3 font-medium">Section</th>
                       <th className="py-2 pr-3 font-medium">Type</th>
                       <th className="py-2 pr-3 font-medium">Words</th>
-                      <th className="py-2 font-medium">Qualifying prose</th>
+                      <th className="py-2 pr-3 font-medium">Burstiness CV</th>
+                      <th className="py-2 pr-3 font-medium">Formulaic</th>
+                      <th className="py-2 font-medium">Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y">
@@ -1075,10 +1102,22 @@ export function DetectorPage() {
                         <td className="max-w-[260px] truncate py-2 pr-3 font-medium">{s.heading}</td>
                         <td className="py-2 pr-3 capitalize text-muted-foreground">{s.type.replace(/_/g, ' ')}</td>
                         <td className="py-2 pr-3 tabular-nums">{s.wordCount}</td>
+                        <td className="py-2 pr-3 tabular-nums text-muted-foreground">
+                          {s.qualifying ? (s.burstinessCV ?? '—') : '—'}
+                        </td>
+                        <td className="py-2 pr-3 tabular-nums text-muted-foreground">
+                          {s.qualifying ? (s.formulaicCount ?? 0) : '—'}
+                        </td>
                         <td className="py-2">
-                          <Badge variant={s.qualifying ? 'success' : 'outline'}>
-                            {s.qualifying ? 'Included' : 'Excluded'}
-                          </Badge>
+                          {!s.qualifying ? (
+                            <Badge variant="outline">Excluded</Badge>
+                          ) : s.riskLevel === 'elevated' ? (
+                            <Badge variant="warning">Elevated</Badge>
+                          ) : s.riskLevel === 'moderate' ? (
+                            <Badge variant="soft">Moderate</Badge>
+                          ) : (
+                            <Badge variant="success">Low signal</Badge>
+                          )}
                         </td>
                       </tr>
                     ))}

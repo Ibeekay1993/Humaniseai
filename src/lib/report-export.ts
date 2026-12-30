@@ -113,6 +113,8 @@ function normSentence(s: string): string {
   return s.toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
+export type SentenceCategory = 'low' | 'paraphrased' | 'ai';
+
 export interface AlignedSentence {
   text: string;
   primaryProb: number | null;
@@ -120,8 +122,37 @@ export interface AlignedSentence {
   paraphraseProb: number | null;
   paraphraseFlagged: boolean;
   flagCount: number;
+  category: SentenceCategory;
   perplexity: number | null;
   localLevel: 'low' | 'moderate' | 'elevated';
+  patternReasons: string[];
+}
+
+export function classifySentence3Way(input: {
+  primaryProb: number | null;
+  primaryFlagged: boolean;
+  paraphraseProb: number | null;
+  paraphraseFlagged: boolean;
+  localLevel: 'low' | 'moderate' | 'elevated';
+}): SentenceCategory {
+  const { primaryProb, primaryFlagged, paraphraseProb, paraphraseFlagged, localLevel } = input;
+  const hasDetector = primaryProb !== null || paraphraseProb !== null;
+  if (!hasDetector) {
+    if (localLevel === 'elevated') return 'paraphrased';
+    return 'low';
+  }
+  if ((primaryFlagged && paraphraseFlagged) || (primaryProb !== null && primaryProb >= 0.85)) {
+    return 'ai';
+  }
+  if (
+    paraphraseFlagged ||
+    primaryFlagged ||
+    (primaryProb !== null && primaryProb >= 0.35) ||
+    (paraphraseProb !== null && paraphraseProb >= 0.35)
+  ) {
+    return 'paraphrased';
+  }
+  return 'low';
 }
 
 export function alignSentenceSignals(report: DetectionReportResponse): AlignedSentence[] {
@@ -135,10 +166,39 @@ export function alignSentenceSignals(report: DetectionReportResponse): AlignedSe
   for (const s of paraphrase?.sentences ?? []) {
     paraMap.set(normSentence(s.text), { prob: s.aiProbability, flagged: s.flagged });
   }
-  const localMap = new Map<string, 'low' | 'moderate' | 'elevated'>();
+  const localMap = new Map<string, { level: 'low' | 'moderate' | 'elevated'; reasons: string[] }>();
   for (const s of report.localAnalysis.styleSignals.sentences) {
-    localMap.set(normSentence(s.text), s.signalLevel);
+    localMap.set(normSentence(s.text), { level: s.signalLevel, reasons: s.reasons ?? [] });
   }
+
+  const buildReasons = (
+    pProb: number | null,
+    pFlag: boolean,
+    rProb: number | null,
+    rFlag: boolean,
+    ppl: number | null,
+    localReasons: string[],
+  ): string[] => {
+    const reasons: string[] = [];
+    if (pFlag && rFlag) {
+      reasons.push('Both independent detectors flagged this sentence (>= 65%).');
+    } else if (rFlag && !pFlag) {
+      reasons.push('Paraphrase-Resilience flagged while Primary did not — common in AI-polished or paraphrased prose.');
+    } else if (pFlag && !rFlag) {
+      reasons.push('Primary detector flagged while Paraphrase-Resilience stayed lower.');
+    } else if ((pProb !== null && pProb >= 0.35) || (rProb !== null && rProb >= 0.35)) {
+      reasons.push('Borderline score (35–64%) — lightly edited human prose can trigger false positives.');
+    }
+    if (ppl !== null) {
+      if (ppl < 30) reasons.push(`Very low perplexity (PPL ${ppl}) — phrasing closely follows predictable patterns.`);
+      else if (ppl < 60) reasons.push(`Moderate perplexity (PPL ${ppl}) — smoother than typical unedited drafts.`);
+      else if (ppl >= 100) reasons.push(`High perplexity (PPL ${ppl}) — unusual or natural human word choices.`);
+    }
+    for (const lr of localReasons) {
+      if (!reasons.includes(lr)) reasons.push(lr);
+    }
+    return reasons;
+  };
 
   const baseSentences =
     (primary?.sentences?.length ? primary.sentences : paraphrase?.sentences) ?? null;
@@ -155,6 +215,15 @@ export function alignSentenceSignals(report: DetectionReportResponse): AlignedSe
       const rProb = rInfo?.prob ?? null;
       const rFlag = rInfo?.flagged ?? false;
       const flagCount = (pFlag ? 1 : 0) + (rFlag ? 1 : 0);
+      const ppl = pplMap.get(key) ?? null;
+      const local = localMap.get(key) ?? { level: 'low' as const, reasons: [] };
+      const category = classifySentence3Way({
+        primaryProb: pProb,
+        primaryFlagged: pFlag,
+        paraphraseProb: rProb,
+        paraphraseFlagged: rFlag,
+        localLevel: local.level,
+      });
       return {
         text: s.text,
         primaryProb: pProb,
@@ -162,22 +231,36 @@ export function alignSentenceSignals(report: DetectionReportResponse): AlignedSe
         paraphraseProb: rProb,
         paraphraseFlagged: rFlag,
         flagCount,
-        perplexity: pplMap.get(key) ?? null,
-        localLevel: localMap.get(key) ?? 'low',
+        category,
+        perplexity: ppl,
+        localLevel: local.level,
+        patternReasons: buildReasons(pProb, pFlag, rProb, rFlag, ppl, local.reasons),
       };
     });
   }
 
-  return report.localAnalysis.styleSignals.sentences.map((s) => ({
-    text: s.text,
-    primaryProb: null,
-    primaryFlagged: false,
-    paraphraseProb: null,
-    paraphraseFlagged: false,
-    flagCount: 0,
-    perplexity: pplMap.get(normSentence(s.text)) ?? null,
-    localLevel: s.signalLevel,
-  }));
+  return report.localAnalysis.styleSignals.sentences.map((s) => {
+    const ppl = pplMap.get(normSentence(s.text)) ?? null;
+    const category = classifySentence3Way({
+      primaryProb: null,
+      primaryFlagged: false,
+      paraphraseProb: null,
+      paraphraseFlagged: false,
+      localLevel: s.signalLevel,
+    });
+    return {
+      text: s.text,
+      primaryProb: null,
+      primaryFlagged: false,
+      paraphraseProb: null,
+      paraphraseFlagged: false,
+      flagCount: 0,
+      category,
+      perplexity: ppl,
+      localLevel: s.signalLevel,
+      patternReasons: buildReasons(null, false, null, false, ppl, s.reasons ?? []),
+    };
+  });
 }
 
 function triggerDownload(blob: Blob, filename: string): void {
@@ -236,24 +319,26 @@ export function downloadHighlightedHtmlReport(
   const liveDetectors = report.providers.filter(
     (p) => p.status === 'ok' && (p.provider === 'primary' || p.provider === 'paraphrase'),
   );
-  const hasDual = aligned.some((s) => s.primaryProb !== null || s.paraphraseProb !== null);
 
   const sentenceHtml = aligned
     .map((s) => {
-      let cls = 'sent-low';
-      if (hasDual) {
-        if (s.flagCount === 2) cls = 'sent-both';
-        else if (s.flagCount === 1) cls = 'sent-one';
-        else if ((s.primaryProb ?? 0) >= 0.35 || (s.paraphraseProb ?? 0) >= 0.35) cls = 'sent-mod';
-      } else {
-        if (s.localLevel === 'elevated') cls = 'sent-one';
-        else if (s.localLevel === 'moderate') cls = 'sent-mod';
-      }
-      const metaParts: string[] = [];
+      const cls =
+        s.category === 'ai'
+          ? 'sent-both'
+          : s.category === 'paraphrased'
+            ? 'sent-one'
+            : 'sent-low';
+      const catLabel =
+        s.category === 'ai'
+          ? 'Strong AI signal'
+          : s.category === 'paraphrased'
+            ? 'Paraphrased / AI-polished'
+            : 'Low signal';
+      const metaParts: string[] = [catLabel];
       if (s.primaryProb !== null) metaParts.push(`Primary ${Math.round(s.primaryProb * 100)}%`);
       if (s.paraphraseProb !== null) metaParts.push(`Resilience ${Math.round(s.paraphraseProb * 100)}%`);
       if (s.perplexity !== null) metaParts.push(`PPL ${s.perplexity}`);
-      const tip = metaParts.length ? ` title="${escapeHtml(metaParts.join(' · '))}"` : '';
+      const tip = ` title="${escapeHtml(metaParts.join(' · '))}"`;
       return `<span class="sent ${cls}"${tip}>${escapeHtml(s.text)}</span> `;
     })
     .join('\n');
@@ -377,9 +462,8 @@ export function downloadHighlightedHtmlReport(
   <section class="box">
     <h2>Highlighted Qualifying Prose</h2>
     <div class="legend">
-      <span class="swatch sent-both">Both detectors flagged</span>
-      <span class="swatch sent-one">One detector flagged / Elevated</span>
-      <span class="swatch sent-mod">Moderate signal</span>
+      <span class="swatch sent-both">Strong AI signal</span>
+      <span class="swatch sent-one">Paraphrased / AI-polished</span>
       <span class="swatch" style="border:1px solid #e4e4e7">Low signal</span>
     </div>
     <div class="prose">${sentenceHtml}</div>
@@ -402,7 +486,6 @@ export async function downloadHighlightedDocxReport(
   sourceName: string | null,
 ): Promise<void> {
   const aligned = alignSentenceSignals(report);
-  const hasDual = aligned.some((s) => s.primaryProb !== null || s.paraphraseProb !== null);
   const liveDetectors = report.providers.filter(
     (p) => p.status === 'ok' && (p.provider === 'primary' || p.provider === 'paraphrase'),
   );
@@ -479,16 +562,10 @@ export async function downloadHighlightedDocxReport(
 
   const proseRuns: TextRun[] = [];
   aligned.forEach((s) => {
-    let highlight: 'red' | 'yellow' | 'green' | undefined;
-    if (hasDual) {
-      if (s.flagCount === 2) highlight = 'red';
-      else if (s.flagCount === 1) highlight = 'yellow';
-      else if ((s.primaryProb ?? 0) >= 0.35 || (s.paraphraseProb ?? 0) >= 0.35) highlight = 'green';
-    } else {
-      if (s.localLevel === 'elevated') highlight = 'yellow';
-      else if (s.localLevel === 'moderate') highlight = 'green';
-    }
-    const suffix = s.flagCount > 0 ? ` [${s.flagCount}/2]` : '';
+    const highlight: 'red' | 'yellow' | undefined =
+      s.category === 'ai' ? 'red' : s.category === 'paraphrased' ? 'yellow' : undefined;
+    const suffix =
+      s.category === 'ai' ? ' [AI]' : s.category === 'paraphrased' ? ' [Paraphrased]' : '';
     proseRuns.push(
       new TextRun({
         text: `${s.text}${suffix} `,
@@ -498,9 +575,7 @@ export async function downloadHighlightedDocxReport(
             ? { type: ShadingType.CLEAR, color: 'auto', fill: 'FECDD3' }
             : highlight === 'yellow'
               ? { type: ShadingType.CLEAR, color: 'auto', fill: 'FDE68A' }
-              : highlight === 'green'
-                ? { type: ShadingType.CLEAR, color: 'auto', fill: 'D1FAE5' }
-                : undefined,
+              : undefined,
       }),
     );
   });
@@ -544,9 +619,9 @@ export async function downloadHighlightedDocxReport(
     }),
     new Paragraph({
       children: [
-        new TextRun({ text: 'Pink = Both detectors flagged   ', size: 18, shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'FECDD3' } }),
-        new TextRun({ text: '  Amber = One detector flagged / Elevated   ', size: 18, shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'FDE68A' } }),
-        new TextRun({ text: '  Green = Moderate signal', size: 18, shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'D1FAE5' } }),
+        new TextRun({ text: 'Pink = Strong AI signal   ', size: 18, shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'FECDD3' } }),
+        new TextRun({ text: '  Amber = Paraphrased / AI-polished   ', size: 18, shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'FDE68A' } }),
+        new TextRun({ text: '  Plain = Low signal', size: 18 }),
       ],
       spacing: { after: 180 },
     }),

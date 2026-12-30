@@ -115,6 +115,11 @@ export interface LocalDocumentAnalysis {
     wordCount: number;
     qualifying: boolean;
     preview: string;
+    sentenceCount?: number;
+    avgSentenceLength?: number;
+    burstinessCV?: number;
+    formulaicCount?: number;
+    riskLevel?: 'low' | 'moderate' | 'elevated';
   }>;
   citations: {
     inTextCount: number;
