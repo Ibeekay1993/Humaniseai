@@ -81,13 +81,98 @@ function enforceTextLimit(text) {
   return null;
 }
 
+const PASS_COOKIE_NAME = 'hw_vpass';
+const PASS_TTL_SECONDS = 20 * 60; // 20 minutes per verified browser session (IP-bound)
+
+function hashShort(value) {
+  return crypto.createHash('sha256').update(String(value)).digest('hex').slice(0, 16);
+}
+
+function derivePassKey(secret) {
+  return crypto.createHash('sha256').update(`hw_vpass_v1:${secret}`).digest();
+}
+
+export function parseCookieHeader(header) {
+  const cookies = {};
+  if (!header || typeof header !== 'string') return cookies;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) cookies[key] = val;
+  }
+  return cookies;
+}
+
+export function createSessionPassValue({ secret, clientIp, nowSec = Math.floor(Date.now() / 1000) }) {
+  const exp = nowSec + PASS_TTL_SECONDS;
+  const payload = `${exp}.${hashShort(clientIp)}`;
+  const sig = crypto.createHmac('sha256', derivePassKey(secret)).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifySessionPassValue({ value, secret, clientIp, nowSec = Math.floor(Date.now() / 1000) }) {
+  if (!value || typeof value !== 'string' || !secret) return false;
+  const parts = value.split('.');
+  if (parts.length !== 3) return false;
+  const [expStr, ipHash, sig] = parts;
+  const exp = Number(expStr);
+  if (!Number.isInteger(exp) || exp <= nowSec) return false;
+  if (ipHash !== hashShort(clientIp)) return false;
+  const payload = `${expStr}.${ipHash}`;
+  const expectedSig = crypto.createHmac('sha256', derivePassKey(secret)).update(payload).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function isHttpsRequest(event) {
+  const h = event.headers ?? {};
+  const proto = String(h['x-forwarded-proto'] || h['X-Forwarded-Proto'] || '').toLowerCase();
+  if (proto === 'https') return true;
+  if (proto === 'http') return false;
+  return String(event.rawUrl ?? '').startsWith('https://');
+}
+
+function buildPassSetCookie(event, secret) {
+  const value = createSessionPassValue({ secret, clientIp: getClientIp(event) });
+  const parts = [
+    `${PASS_COOKIE_NAME}=${value}`,
+    'Path=/api',
+    `Max-Age=${PASS_TTL_SECONDS}`,
+    'HttpOnly',
+    'SameSite=Lax',
+  ];
+  if (isHttpsRequest(event)) parts.push('Secure');
+  return parts.join('; ');
+}
+
+function hasValidSessionPass(event, secret) {
+  if (!secret) return false;
+  const h = event.headers ?? {};
+  const cookieHeader = h.cookie || h.Cookie || '';
+  const cookies = parseCookieHeader(cookieHeader);
+  return verifySessionPassValue({
+    value: cookies[PASS_COOKIE_NAME],
+    secret,
+    clientIp: getClientIp(event),
+  });
+}
+
 /**
  * Canonical Cloudflare Turnstile Siteverify gate (active whenever TURNSTILE_SECRET is set).
- * Fails closed on network errors, missing tokens, action mismatch, or hostname mismatch.
+ * Accepts a valid, unexpired, IP-bound HttpOnly session pass cookie (20 min TTL) so real
+ * users aren't challenged on every click. Otherwise enforces single-use Siteverify and
+ * issues a fresh 20-min pass cookie on success. Fails closed on any verification error.
  */
 async function verifyTurnstileIfConfigured(event, body, expectedAction) {
   const secret = (process.env.TURNSTILE_SECRET ?? '').trim();
-  if (!secret) return null; // Not yet enabled in Netlify env vars
+  if (!secret) return { errorResp: null, setCookie: null }; // Not yet enabled in Netlify env vars
+  if (hasValidSessionPass(event, secret)) {
+    return { errorResp: null, setCookie: null };
+  }
   const expectedHostnames = new Set(
     (process.env.TURNSTILE_HOSTNAMES ?? '')
       .split(',')
@@ -96,7 +181,10 @@ async function verifyTurnstileIfConfigured(event, body, expectedAction) {
   );
   const token = String(body?.turnstileToken ?? body?.['cf-turnstile-response'] ?? '').trim();
   if (!token || token.length > 2048 || expectedHostnames.size === 0) {
-    return jsonResp(403, { error: 'VERIFICATION_REQUIRED', message: 'Please complete verification and try again.' });
+    return {
+      errorResp: jsonResp(403, { error: 'VERIFICATION_REQUIRED', message: 'Please complete verification and try again.' }),
+      setCookie: null,
+    };
   }
   try {
     const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
@@ -113,11 +201,17 @@ async function verifyTurnstileIfConfigured(event, body, expectedAction) {
     const result = await r.json();
     const host = String(result?.hostname ?? '').toLowerCase();
     if (!result?.success || result?.action !== expectedAction || !expectedHostnames.has(host)) {
-      return jsonResp(403, { error: 'VERIFICATION_FAILED', message: 'Verification failed. Please retry.' });
+      return {
+        errorResp: jsonResp(403, { error: 'VERIFICATION_FAILED', message: 'Verification failed. Please retry.' }),
+        setCookie: null,
+      };
     }
-    return null;
+    return { errorResp: null, setCookie: buildPassSetCookie(event, secret) };
   } catch {
-    return jsonResp(403, { error: 'VERIFICATION_FAILED', message: 'Verification unavailable. Please retry.' });
+    return {
+      errorResp: jsonResp(403, { error: 'VERIFICATION_FAILED', message: 'Verification unavailable. Please retry.' }),
+      setCookie: null,
+    };
   }
 }
 
@@ -128,12 +222,13 @@ function getModalConfig() {
   return { ok: true, baseUrl, token };
 }
 
-function jsonResp(statusCode, data) {
+function jsonResp(statusCode, data, extraHeaders = {}) {
   return {
     statusCode,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      ...extraHeaders,
     },
     body: JSON.stringify(data),
   };
@@ -265,6 +360,7 @@ export async function handler(event) {
   try {
     if (path === '/health' && method === 'GET') {
       const cfg = getModalConfig();
+      const tvSecret = (process.env.TURNSTILE_SECRET ?? '').trim();
       return jsonResp(200, {
         ok: true,
         localBackend: false,
@@ -272,7 +368,8 @@ export async function handler(event) {
         aiProvider: 'auto',
         aiModel: null,
         wordCap: MAX_WORDS_PER_RUN,
-        turnstileEnabled: Boolean((process.env.TURNSTILE_SECRET ?? '').trim()),
+        turnstileEnabled: Boolean(tvSecret),
+        hasVerificationPass: Boolean(tvSecret) && hasValidSessionPass(event, tvSecret),
         detectors: { gptzero: false, originality: false, copyleaks: false, modal: cfg.ok },
       });
     }
@@ -321,10 +418,11 @@ export async function handler(event) {
     if (path === '/humanize' && method === 'POST') {
       const rl = checkRateLimit(event, 'rewrite');
       if (!rl.allowed) return jsonResp(429, { error: 'RATE_LIMITED', message: `Too many rewrite requests. Please retry in ${rl.retryAfterSec}s.` });
-      const tvErr = await verifyTurnstileIfConfigured(event, body, 'humanize');
-      if (tvErr) return tvErr;
+      const tv = await verifyTurnstileIfConfigured(event, body, 'humanize');
+      if (tv.errorResp) return tv.errorResp;
+      const cookieHeader = tv.setCookie ? { 'Set-Cookie': tv.setCookie } : {};
       const text = String(body.text ?? '').trim();
-      if (!text) return jsonResp(400, { error: 'EMPTY_TEXT', message: 'Please enter text to humanize.' });
+      if (!text) return jsonResp(400, { error: 'EMPTY_TEXT', message: 'Please enter text to humanize.' }, cookieHeader);
       const limitErr = enforceTextLimit(text);
       if (limitErr) return limitErr;
       const system = buildHumanizeSystem({
@@ -356,16 +454,17 @@ export async function handler(event) {
         latencyMs: res.latencyMs,
         provider: 'auto',
         model: 'auto',
-      });
+      }, cookieHeader);
     }
 
     if (path === '/paraphrase' && method === 'POST') {
       const rl = checkRateLimit(event, 'rewrite');
       if (!rl.allowed) return jsonResp(429, { error: 'RATE_LIMITED', message: `Too many paraphrase requests. Please retry in ${rl.retryAfterSec}s.` });
-      const tvErr = await verifyTurnstileIfConfigured(event, body, 'paraphrase');
-      if (tvErr) return tvErr;
+      const tv = await verifyTurnstileIfConfigured(event, body, 'paraphrase');
+      if (tv.errorResp) return tv.errorResp;
+      const cookieHeader = tv.setCookie ? { 'Set-Cookie': tv.setCookie } : {};
       const text = String(body.text ?? '').trim();
-      if (!text) return jsonResp(400, { error: 'EMPTY_TEXT', message: 'Please enter text to paraphrase.' });
+      if (!text) return jsonResp(400, { error: 'EMPTY_TEXT', message: 'Please enter text to paraphrase.' }, cookieHeader);
       const limitErr = enforceTextLimit(text);
       if (limitErr) return limitErr;
       const mode = body.mode ?? 'standard';
@@ -392,16 +491,17 @@ export async function handler(event) {
         latencyMs: res.latencyMs,
         provider: 'auto',
         model: 'auto',
-      });
+      }, cookieHeader);
     }
 
     if (path === '/detect' && method === 'POST') {
       const rl = checkRateLimit(event, 'detect');
       if (!rl.allowed) return jsonResp(429, { error: 'RATE_LIMITED', message: `Too many scan requests. Please retry in ${rl.retryAfterSec}s.` });
-      const tvErr = await verifyTurnstileIfConfigured(event, body, 'detect');
-      if (tvErr) return tvErr;
+      const tv = await verifyTurnstileIfConfigured(event, body, 'detect');
+      if (tv.errorResp) return tv.errorResp;
+      const cookieHeader = tv.setCookie ? { 'Set-Cookie': tv.setCookie } : {};
       const text = String(body.text ?? '').trim();
-      if (!text) return jsonResp(400, { error: 'EMPTY_TEXT', message: 'Please provide text to scan.' });
+      if (!text) return jsonResp(400, { error: 'EMPTY_TEXT', message: 'Please provide text to scan.' }, cookieHeader);
       const limitErr = enforceTextLimit(text);
       if (limitErr) return limitErr;
       const localAnalysis = analyzeDocumentLocally(text);
@@ -444,7 +544,7 @@ export async function handler(event) {
         forensics,
         localAnalysis,
         caution: 'AI detectors can produce false positives. Treat every score as an indicator requiring human review, never proof of misconduct.',
-      });
+      }, cookieHeader);
     }
 
     if (path.startsWith('/history')) {

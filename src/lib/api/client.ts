@@ -28,6 +28,8 @@ export interface LocalHealth {
   aiProvider: string;
   aiModel: string | null;
   wordCap: number | null;
+  turnstileEnabled?: boolean;
+  hasVerificationPass?: boolean;
   detectors: {
     gptzero: boolean;
     originality: boolean;
@@ -190,6 +192,7 @@ async function localFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
+      credentials: 'same-origin',
       ...init,
       headers: {
         'Content-Type': 'application/json',

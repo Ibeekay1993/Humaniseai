@@ -1,0 +1,14 @@
+export function parseCookieHeader(header: string): Record<string, string>;
+
+export function createSessionPassValue(input: {
+  secret: string;
+  clientIp: string;
+  nowSec?: number;
+}): string;
+
+export function verifySessionPassValue(input: {
+  value: string | undefined;
+  secret: string;
+  clientIp: string;
+  nowSec?: number;
+}): boolean;

@@ -19,7 +19,13 @@ import {
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/input';
-import { TURNSTILE_SITE_KEY, TurnstileModal } from '@/components/shared/TurnstileWidget';
+import {
+  clearVerificationPassHint,
+  hasVerificationPassHint,
+  isVerificationRequiredError,
+  TURNSTILE_SITE_KEY,
+  TurnstileModal,
+} from '@/components/shared/TurnstileWidget';
 import {
   extractDocumentFile,
   runAIDetection,
@@ -253,7 +259,7 @@ export function DetectorPage() {
     }
   };
 
-  const executeReview = async (token?: string) => {
+  const executeReview = async (token?: string, retried = false) => {
     setError(null);
     setIsScanning(true);
     setIsWarming(false);
@@ -306,6 +312,11 @@ export function DetectorPage() {
       setReport(res);
       setHighlightMode('sentences');
     } catch (err) {
+      if (isVerificationRequiredError(err) && TURNSTILE_SITE_KEY && !retried) {
+        clearVerificationPassHint();
+        setVerifyOpen(true);
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Document analysis failed.');
       setEditorExpanded(true);
     } finally {
@@ -319,7 +330,7 @@ export function DetectorPage() {
       setError('Paste text or upload a PDF, DOCX, TXT, or MD file first.');
       return;
     }
-    if (TURNSTILE_SITE_KEY) {
+    if (TURNSTILE_SITE_KEY && !hasVerificationPassHint()) {
       setVerifyOpen(true);
       return;
     }
@@ -478,10 +489,10 @@ export function DetectorPage() {
                   size="sm"
                   className="h-8 px-3.5 text-xs"
                   onClick={handleRunReview}
-                  disabled={isScanning || !text.trim()}
+                  disabled={isScanning || verifyOpen || !text.trim()}
                 >
-                  {isScanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileSearch className="h-3.5 w-3.5" />}
-                  {isWarming ? 'Waking GPU…' : isScanning ? 'Scanning…' : 'Check AI'}
+                  {isScanning || verifyOpen ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileSearch className="h-3.5 w-3.5" />}
+                  {isWarming ? 'Waking GPU…' : isScanning ? 'Scanning…' : verifyOpen ? 'Checking…' : 'Check AI'}
                 </Button>
               </div>
             </div>
@@ -1058,7 +1069,7 @@ export function DetectorPage() {
           onClose={() => setVerifyOpen(false)}
           onVerified={(token) => {
             setVerifyOpen(false);
-            void executeReview(token);
+            void executeReview(token, true);
           }}
         />
       </div>

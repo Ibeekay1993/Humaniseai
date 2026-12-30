@@ -3,7 +3,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown } from 'lucide-react';
 import { SplitTextEditor } from '@/components/editor/SplitTextEditor';
 import { ConfigBanner } from '@/components/shared/ConfigBanner';
-import { TURNSTILE_SITE_KEY, TurnstileModal } from '@/components/shared/TurnstileWidget';
+import {
+  clearVerificationPassHint,
+  hasVerificationPassHint,
+  isVerificationRequiredError,
+  TURNSTILE_SITE_KEY,
+  TurnstileModal,
+} from '@/components/shared/TurnstileWidget';
 import { Badge } from '@/components/ui/badge';
 import { FloatingSelect } from '@/components/ui/floating-select';
 import { useAuth } from '@/features/authentication/AuthContext';
@@ -62,7 +68,7 @@ export function ParaphraserWorkspace({ initialProject }: { initialProject?: Writ
 
   const activeModeMeta = PARAPHRASE_MODES_META.find((m) => m.value === mode) ?? PARAPHRASE_MODES_META[0];
 
-  const executeParaphrase = async (token?: string) => {
+  const executeParaphrase = async (token?: string, retried = false) => {
     const parsed = paraphraseInputSchema.safeParse({
       text: inputText,
       mode,
@@ -94,6 +100,11 @@ export function ParaphraserWorkspace({ initialProject }: { initialProject?: Writ
       });
       queryClient.invalidateQueries({ queryKey: ['usage'] });
     } catch (err) {
+      if (isVerificationRequiredError(err) && TURNSTILE_SITE_KEY && !retried) {
+        clearVerificationPassHint();
+        setVerifyOpen(true);
+        return;
+      }
       if (err instanceof WorkspaceApiError) {
         setErrorMessage(err.message);
       } else {
@@ -118,7 +129,7 @@ export function ParaphraserWorkspace({ initialProject }: { initialProject?: Writ
       setErrorMessage(parsed.error.issues[0]?.message ?? 'Please check your input.');
       return;
     }
-    if (TURNSTILE_SITE_KEY) {
+    if (TURNSTILE_SITE_KEY && !hasVerificationPassHint()) {
       setVerifyOpen(true);
       return;
     }
@@ -261,7 +272,7 @@ export function ParaphraserWorkspace({ initialProject }: { initialProject?: Writ
           setErrorMessage(null);
         }}
         sampleLabel="Try business sample"
-        isProcessing={isProcessing}
+        isProcessing={isProcessing || verifyOpen}
         isSaving={isSaving}
         savedProjectId={savedProjectId}
         errorMessage={errorMessage}
@@ -278,7 +289,7 @@ export function ParaphraserWorkspace({ initialProject }: { initialProject?: Writ
         onClose={() => setVerifyOpen(false)}
         onVerified={(token) => {
           setVerifyOpen(false);
-          void executeParaphrase(token);
+          void executeParaphrase(token, true);
         }}
       />
     </div>

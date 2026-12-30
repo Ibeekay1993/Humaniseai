@@ -3,7 +3,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Info } from 'lucide-react';
 import { SplitTextEditor } from '@/components/editor/SplitTextEditor';
 import { ConfigBanner } from '@/components/shared/ConfigBanner';
-import { TURNSTILE_SITE_KEY, TurnstileModal } from '@/components/shared/TurnstileWidget';
+import {
+  clearVerificationPassHint,
+  hasVerificationPassHint,
+  isVerificationRequiredError,
+  TURNSTILE_SITE_KEY,
+  TurnstileModal,
+} from '@/components/shared/TurnstileWidget';
 import { FloatingSelect } from '@/components/ui/floating-select';
 import { Slider } from '@/components/ui/slider';
 import { Switch } from '@/components/ui/switch';
@@ -92,7 +98,7 @@ export function HumanizerWorkspace({ initialProject }: { initialProject?: Writin
     else setRewriteLevel('max');
   };
 
-  const executeHumanize = async (token?: string) => {
+  const executeHumanize = async (token?: string, retried = false) => {
     const parsed = humanizeInputSchema.safeParse({
       text: inputText,
       rewriteLevel,
@@ -130,6 +136,11 @@ export function HumanizerWorkspace({ initialProject }: { initialProject?: Writin
       });
       queryClient.invalidateQueries({ queryKey: ['usage'] });
     } catch (err) {
+      if (isVerificationRequiredError(err) && TURNSTILE_SITE_KEY && !retried) {
+        clearVerificationPassHint();
+        setVerifyOpen(true);
+        return;
+      }
       if (err instanceof WorkspaceApiError) {
         setErrorMessage(err.message);
       } else {
@@ -157,7 +168,7 @@ export function HumanizerWorkspace({ initialProject }: { initialProject?: Writin
       setErrorMessage(parsed.error.issues[0]?.message ?? 'Please check your input.');
       return;
     }
-    if (TURNSTILE_SITE_KEY) {
+    if (TURNSTILE_SITE_KEY && !hasVerificationPassHint()) {
       setVerifyOpen(true);
       return;
     }
@@ -319,7 +330,7 @@ export function HumanizerWorkspace({ initialProject }: { initialProject?: Writin
           setErrorMessage(null);
         }}
         sampleLabel="Try academic sample"
-        isProcessing={isProcessing}
+        isProcessing={isProcessing || verifyOpen}
         isSaving={isSaving}
         savedProjectId={savedProjectId}
         errorMessage={errorMessage}
@@ -337,7 +348,7 @@ export function HumanizerWorkspace({ initialProject }: { initialProject?: Writin
         onClose={() => setVerifyOpen(false)}
         onVerified={(token) => {
           setVerifyOpen(false);
-          void executeHumanize(token);
+          void executeHumanize(token, true);
         }}
       />
 
