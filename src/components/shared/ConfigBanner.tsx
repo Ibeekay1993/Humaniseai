@@ -34,7 +34,7 @@ export function ConfigBanner({
     return (
       <div
         role="status"
-        className="mx-auto mb-4 flex max-w-5xl items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-2 text-xs text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-100"
+        className="mx-auto mb-4 flex max-w-6xl items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-2 text-xs text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-100"
       >
         <span className="inline-flex items-center gap-2">
           <AlertCircle className="h-3.5 w-3.5 shrink-0" />
@@ -48,7 +48,7 @@ export function ConfigBanner({
     return (
       <div
         role="status"
-        className="mx-auto mb-5 flex max-w-5xl items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200"
+        className="mx-auto mb-5 flex max-w-6xl items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200"
       >
         <div className="flex items-start gap-2">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -63,7 +63,7 @@ export function ConfigBanner({
   if (isAuthenticated && usage) {
     const low = usage.remainingWords < 500;
     return (
-      <div className="mx-auto mb-5 flex max-w-5xl flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card/90 px-4 py-2 text-xs shadow-sm">
+      <div className="mx-auto mb-5 flex max-w-6xl flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card/90 px-4 py-2 text-xs shadow-sm">
         <span className="inline-flex items-center gap-2 text-muted-foreground">
           {usage.aiConfigured === false ? (
             <>

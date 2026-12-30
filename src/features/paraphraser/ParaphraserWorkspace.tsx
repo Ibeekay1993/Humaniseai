@@ -134,7 +134,7 @@ export function ParaphraserWorkspace({ initialProject }: { initialProject?: Writ
       />
 
       {/* Seven-mode bar (matches clean segmented navigation, collapses cleanly on mobile) */}
-      <div className="mx-auto w-full max-w-5xl space-y-2.5">
+      <div className="mx-auto w-full max-w-6xl space-y-2.5">
         <div
           role="tablist"
           aria-label="Paraphrasing modes"

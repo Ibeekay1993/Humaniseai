@@ -163,7 +163,7 @@ export function SplitTextEditor({
   };
 
   return (
-    <div className="mx-auto w-full max-w-5xl">
+    <div className="mx-auto w-full max-w-6xl">
       <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-editor">
         {toolbar && (
           <div className="border-b border-border bg-card px-4 py-3.5 sm:px-5">
