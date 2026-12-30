@@ -37,6 +37,9 @@ const FORMULAIC_PHRASES = [
   'intricate',
   'tapestry',
   'testament to',
+  'realm',
+  'foster',
+  'harness',
   'at its core',
   'what really matters',
   'serves as',
@@ -49,7 +52,7 @@ const FORMULAIC_PHRASES = [
 
 const STRUCTURAL_TELL_RULES = [
   {
-    regex: /\bnot (?:just|only|merely|simply)\b[^.?!]{1,90}\b(?:but|rather)\b/i,
+    regex: /\bnot (?:just|only|merely|simply)\b[^.?!]{1,90}\b(?:but|rather)\b|\bmore than just\b[^.?!]{1,80}\b(?:it is|it's|they are)\b|\bit is not\b[^.?!]{1,60},\s*it is\b/i,
     reason: 'Negative parallelism ("not just X, but Y")',
     weight: 0.28,
   },
@@ -411,9 +414,13 @@ export function analyzeDocumentLocally(rawText) {
       }
     }
 
-    if ((s.match(/—|\s--\s/g) ?? []).length >= 2) {
+    const emDashHits = (s.match(/\u2014|\s--\s/g) ?? []).length;
+    if (emDashHits >= 2) {
       reasons.push('Multiple em-dashes chaining clauses');
-      signalStrength += 0.16;
+      signalStrength += 0.22;
+    } else if (emDashHits === 1) {
+      reasons.push('Em-dash (—) in prose; prefer comma, colon, parentheses, or full stop');
+      signalStrength += 0.1;
     }
 
     if (PASSIVE_REGEX.test(s)) {
@@ -436,7 +443,12 @@ export function analyzeDocumentLocally(rawText) {
     }
 
     const firstWord = s.split(/\s+/)[0]?.replace(/[^A-Za-z]/g, '').toLowerCase();
-    if (firstWord && (starterCounts.get(firstWord) ?? 0) >= 4) {
+    const prev1Word = i >= 1 ? sentences[i - 1].split(/\s+/)[0]?.replace(/[^A-Za-z]/g, '').toLowerCase() : null;
+    const prev2Word = i >= 2 ? sentences[i - 2].split(/\s+/)[0]?.replace(/[^A-Za-z]/g, '').toLowerCase() : null;
+    if (firstWord && firstWord === prev1Word && firstWord === prev2Word) {
+      reasons.push(`Three consecutive sentences start with "${firstWord}"`);
+      signalStrength += 0.24;
+    } else if (firstWord && (starterCounts.get(firstWord) ?? 0) >= 4) {
       reasons.push(`Repeated sentence opener "${firstWord}"`);
       signalStrength += 0.12;
     }

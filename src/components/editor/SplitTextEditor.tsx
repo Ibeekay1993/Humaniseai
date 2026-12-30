@@ -464,13 +464,15 @@ export function SplitTextEditor({
             const quotesOk = integrityCheck.quotesPreserved !== false;
             const urlsOk = integrityCheck.urlsPreserved !== false;
             const addedNums = integrityCheck.addedNumbers ?? [];
+            const emDashes = integrityCheck.emDashCount ?? 0;
             const allOk =
               integrityCheck.citationsPreserved &&
               integrityCheck.numbersPreserved &&
               quotesOk &&
               urlsOk &&
               addedNums.length === 0 &&
-              !integrityCheck.certaintyDrift;
+              !integrityCheck.certaintyDrift &&
+              emDashes === 0;
             return (
               <div
                 role="status"
@@ -508,7 +510,10 @@ export function SplitTextEditor({
                       <>New number(s) not in source: <code className="font-mono">{addedNums.join(', ')}</code>. </>
                     )}
                     {integrityCheck.certaintyDrift && (
-                      <>Hedging/uncertainty wording dropped — verify claim strength.</>
+                      <>Hedging/uncertainty wording dropped — verify claim strength. </>
+                    )}
+                    {emDashes > 0 && (
+                      <>{emDashes} prose em-dash(es) found.</>
                     )}
                   </p>
                 )}

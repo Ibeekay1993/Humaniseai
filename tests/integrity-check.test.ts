@@ -29,4 +29,12 @@ describe('Rewrite fidelity integrity checks (STE80-inspired)', () => {
     expect(res.addedNumbers).toContain('42%');
     expect(res.certaintyDrift).toBe(true);
   });
+
+  it('counts prose em-dashes while ignoring direct quotes and en-dash numeric ranges', () => {
+    const src = 'Temperature stays 36.5–37.5°C. The author wrote "clear — calm phrasing" (Hall, 2021).';
+    const cleanOut = 'Body temperature stays 36.5–37.5°C. The author wrote "clear — calm phrasing" (Hall, 2021).';
+    const dashedOut = 'Body temperature stays 36.5–37.5°C — within range — all day (Hall, 2021).';
+    expect(verifyRewriteIntegrity(src, cleanOut).emDashCount).toBe(0);
+    expect(verifyRewriteIntegrity(src, dashedOut).emDashCount).toBe(2);
+  });
 });

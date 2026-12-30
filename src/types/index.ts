@@ -75,6 +75,7 @@ export interface IntegrityCheckResult {
   missingUrls?: string[];
   addedNumbers?: string[];
   certaintyDrift?: boolean;
+  emDashCount?: number;
 }
 
 export interface RewriteResponse {

@@ -57,4 +57,17 @@ describe('Local zero-API document analyzer', () => {
     expect(sents[3].signalLevel).toBe('low');
     expect(sents[3].reasons).toEqual([]);
   });
+
+  it('flags single prose em-dashes, missing buzzwords, and 3 consecutive identical openers', () => {
+    const text = [
+      'This approach helps — within minutes.',
+      'This change fosters clarity across the realm.',
+      'This keeps nursing teams aligned.',
+    ].join(' ');
+    const res = analyzeDocumentLocally(text);
+    const sents = res.styleSignals.sentences;
+    expect(sents[0].reasons.some((r: string) => r.includes('Em-dash'))).toBe(true);
+    expect(sents[1].reasons.some((r: string) => r.includes('"realm"'))).toBe(true);
+    expect(sents[2].reasons.some((r: string) => r.includes('Three consecutive sentences start with "this"'))).toBe(true);
+  });
 });
