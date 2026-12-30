@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Info } from 'lucide-react';
 import { SplitTextEditor } from '@/components/editor/SplitTextEditor';
 import { ConfigBanner } from '@/components/shared/ConfigBanner';
-import { TURNSTILE_SITE_KEY, TurnstileWidget } from '@/components/shared/TurnstileWidget';
+import { TURNSTILE_SITE_KEY, TurnstileModal } from '@/components/shared/TurnstileWidget';
 import { FloatingSelect } from '@/components/ui/floating-select';
 import { Slider } from '@/components/ui/slider';
 import { Switch } from '@/components/ui/switch';
@@ -52,8 +52,7 @@ export function HumanizerWorkspace({ initialProject }: { initialProject?: Writin
   const [isSaving, setIsSaving] = useState(false);
   const [savedProjectId, setSavedProjectId] = useState<string | null>(initialProject?.id ?? null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
-  const [turnstileReset, setTurnstileReset] = useState(0);
+  const [verifyOpen, setVerifyOpen] = useState(false);
   const [lastMeta, setLastMeta] = useState<{
     latencyMs: number;
     model: string;
@@ -93,10 +92,7 @@ export function HumanizerWorkspace({ initialProject }: { initialProject?: Writin
     else setRewriteLevel('max');
   };
 
-  const handleSubmit = async () => {
-    setErrorMessage(null);
-    setSavedProjectId(null);
-
+  const executeHumanize = async (token?: string) => {
     const parsed = humanizeInputSchema.safeParse({
       text: inputText,
       rewriteLevel,
@@ -111,10 +107,6 @@ export function HumanizerWorkspace({ initialProject }: { initialProject?: Writin
       setErrorMessage(parsed.error.issues[0]?.message ?? 'Please check your input.');
       return;
     }
-    if (TURNSTILE_SITE_KEY && !turnstileToken) {
-      setErrorMessage('Please complete the verification check below first.');
-      return;
-    }
 
     setIsProcessing(true);
     try {
@@ -126,7 +118,7 @@ export function HumanizerWorkspace({ initialProject }: { initialProject?: Writin
         language: parsed.data.language,
         customStyle: parsed.data.customStyle,
         saveHistory: false,
-        turnstileToken: turnstileToken ?? undefined,
+        turnstileToken: token,
       });
       setOutputText(res.outputText);
       setLastMeta({
@@ -145,8 +137,31 @@ export function HumanizerWorkspace({ initialProject }: { initialProject?: Writin
       }
     } finally {
       setIsProcessing(false);
-      if (TURNSTILE_SITE_KEY) setTurnstileReset((n) => n + 1);
     }
+  };
+
+  const handleSubmit = async () => {
+    setErrorMessage(null);
+    setSavedProjectId(null);
+
+    const parsed = humanizeInputSchema.safeParse({
+      text: inputText,
+      rewriteLevel,
+      writingLevel,
+      tone,
+      language,
+      customStyle: customStyleEnabled ? customStyleSample : undefined,
+      saveHistory: false,
+    });
+    if (!parsed.success) {
+      setErrorMessage(parsed.error.issues[0]?.message ?? 'Please check your input.');
+      return;
+    }
+    if (TURNSTILE_SITE_KEY) {
+      setVerifyOpen(true);
+      return;
+    }
+    await executeHumanize();
   };
 
   const handleSave = async () => {
@@ -316,10 +331,14 @@ export function HumanizerWorkspace({ initialProject }: { initialProject?: Writin
         toolbar={toolbar}
       />
 
-      <TurnstileWidget
+      <TurnstileModal
+        open={verifyOpen}
         action="humanize"
-        resetSignal={turnstileReset}
-        onTokenChange={setTurnstileToken}
+        onClose={() => setVerifyOpen(false)}
+        onVerified={(token) => {
+          setVerifyOpen(false);
+          void executeHumanize(token);
+        }}
       />
 
       <CustomStyleModal

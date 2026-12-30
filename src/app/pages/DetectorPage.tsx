@@ -18,7 +18,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/input';
-import { TURNSTILE_SITE_KEY, TurnstileWidget } from '@/components/shared/TurnstileWidget';
+import { TURNSTILE_SITE_KEY, TurnstileModal } from '@/components/shared/TurnstileWidget';
 import {
   extractDocumentFile,
   runAIDetection,
@@ -188,8 +188,7 @@ export function DetectorPage() {
   const [isExportingDocx, setIsExportingDocx] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<DetectionReportResponse | null>(null);
-  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
-  const [turnstileReset, setTurnstileReset] = useState(0);
+  const [verifyOpen, setVerifyOpen] = useState(false);
 
   useEffect(() => {
     if (incomingState?.text && incomingState.text !== text) {
@@ -258,15 +257,7 @@ export function DetectorPage() {
     }
   };
 
-  const handleRunReview = async () => {
-    if (!text.trim()) {
-      setError('Paste text or upload a PDF, DOCX, TXT, or MD file first.');
-      return;
-    }
-    if (TURNSTILE_SITE_KEY && !turnstileToken) {
-      setError('Please complete the verification check below first.');
-      return;
-    }
+  const executeReview = async (token?: string) => {
     setError(null);
     setIsScanning(true);
     setIsWarming(false);
@@ -297,9 +288,9 @@ export function DetectorPage() {
           'AI detectors can produce false positives, especially on formal academic writing and non-native English. Treat every score as an indicator requiring human review, never proof of misconduct.',
       });
 
-      // 2) Live GPU dual-stage + neural forensics scan with automatic cold-start retry
+      // 2) Live GPU dual-stage + neural forensics scan
       const res = await runAIDetection(text, undefined, {
-        turnstileToken: turnstileToken ?? undefined,
+        turnstileToken: token,
         onWarming: () => {
           setIsWarming(true);
           setReport((prev) =>
@@ -323,8 +314,19 @@ export function DetectorPage() {
     } finally {
       setIsScanning(false);
       setIsWarming(false);
-      if (TURNSTILE_SITE_KEY) setTurnstileReset((n) => n + 1);
     }
+  };
+
+  const handleRunReview = async () => {
+    if (!text.trim()) {
+      setError('Paste text or upload a PDF, DOCX, TXT, or MD file first.');
+      return;
+    }
+    if (TURNSTILE_SITE_KEY) {
+      setVerifyOpen(true);
+      return;
+    }
+    await executeReview();
   };
 
   const handleDownloadDocx = async () => {
@@ -461,11 +463,14 @@ export function DetectorPage() {
           />
         </Card>
 
-        <TurnstileWidget
+        <TurnstileModal
+          open={verifyOpen}
           action="detect"
-          resetSignal={turnstileReset}
-          onTokenChange={setTurnstileToken}
-          className="print:hidden"
+          onClose={() => setVerifyOpen(false)}
+          onVerified={(token) => {
+            setVerifyOpen(false);
+            void executeReview(token);
+          }}
         />
 
         {error && (

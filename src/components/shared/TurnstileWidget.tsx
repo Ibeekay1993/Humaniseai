@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { ShieldCheck, X } from 'lucide-react';
 
 interface TurnstileApi {
   render: (
@@ -56,25 +57,38 @@ function loadTurnstileScript(): Promise<void> {
   return scriptPromise;
 }
 
-export function TurnstileWidget({
+/**
+ * Centered security-check modal that mounts Turnstile on demand when the user submits.
+ * Auto-calls `onVerified(token)` the moment verification succeeds so the request runs
+ * immediately with zero extra clicks and zero permanent widget clutter below the editor.
+ */
+export function TurnstileModal({
+  open,
   action,
-  resetSignal,
-  onTokenChange,
-  className = '',
+  onVerified,
+  onClose,
 }: {
+  open: boolean;
   action: 'humanize' | 'paraphrase' | 'detect';
-  /** Increment after every request attempt to reset single-use tokens */
-  resetSignal: number;
-  onTokenChange: (token: string | null) => void;
-  className?: string;
+  onVerified: (token: string) => void;
+  onClose: () => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | null>(null);
-  const onTokenRef = useRef(onTokenChange);
-  onTokenRef.current = onTokenChange;
+  const onVerifiedRef = useRef(onVerified);
+  onVerifiedRef.current = onVerified;
 
   useEffect(() => {
-    if (!TURNSTILE_SITE_KEY || !containerRef.current) return;
+    if (!open || !TURNSTILE_SITE_KEY) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    if (!open || !TURNSTILE_SITE_KEY || !containerRef.current) return;
     let cancelled = false;
 
     loadTurnstileScript()
@@ -91,14 +105,23 @@ export function TurnstileWidget({
           sitekey: TURNSTILE_SITE_KEY,
           action,
           theme: 'light',
-          size: 'flexible',
-          callback: (token) => onTokenRef.current(token),
-          'expired-callback': () => onTokenRef.current(null),
-          'error-callback': () => onTokenRef.current(null),
+          size: 'normal',
+          callback: (token) => {
+            if (!cancelled) onVerifiedRef.current(token);
+          },
+          'expired-callback': () => {
+            if (widgetIdRef.current && window.turnstile) {
+              try {
+                window.turnstile.reset(widgetIdRef.current);
+              } catch {
+                // ignore
+              }
+            }
+          },
         });
       })
       .catch(() => {
-        onTokenRef.current(null);
+        // Leave modal open with Cancel button so user can retry
       });
 
     return () => {
@@ -112,25 +135,49 @@ export function TurnstileWidget({
         widgetIdRef.current = null;
       }
     };
-  }, [action]);
+  }, [open, action]);
 
-  useEffect(() => {
-    if (resetSignal === 0) return;
-    onTokenRef.current(null);
-    if (widgetIdRef.current && window.turnstile) {
-      try {
-        window.turnstile.reset(widgetIdRef.current);
-      } catch {
-        // ignore
-      }
-    }
-  }, [resetSignal]);
-
-  if (!TURNSTILE_SITE_KEY) return null;
+  if (!open || !TURNSTILE_SITE_KEY) return null;
 
   return (
-    <div className={`flex justify-center pt-1 ${className}`}>
-      <div ref={containerRef} className="min-h-[65px] w-full max-w-[360px]" />
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="turnstile-modal-title"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+    >
+      <div
+        className="absolute inset-0 bg-black/45 backdrop-blur-[2px]"
+        onClick={onClose}
+      />
+      <div className="relative z-10 w-full max-w-sm rounded-2xl border border-border bg-card p-6 shadow-xl">
+        <button
+          type="button"
+          aria-label="Cancel verification"
+          onClick={onClose}
+          className="absolute right-3 top-3 inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        >
+          <X className="h-4 w-4" />
+        </button>
+
+        <div className="mb-4 flex items-center gap-2.5">
+          <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+            <ShieldCheck className="h-4 w-4" />
+          </span>
+          <div>
+            <h2 id="turnstile-modal-title" className="text-sm font-semibold text-foreground">
+              Quick security check
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              Your request will continue automatically
+            </p>
+          </div>
+        </div>
+
+        <div className="flex min-h-[70px] items-center justify-center">
+          <div ref={containerRef} />
+        </div>
+      </div>
     </div>
   );
 }
