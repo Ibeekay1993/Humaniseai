@@ -14,12 +14,20 @@ export function ConfigBanner({
   isAuthenticated: boolean;
   usage?: UsageSummary | null;
 }) {
-  const { data: localHealth } = useQuery({
+  const { data: localHealth, isLoading } = useQuery({
     queryKey: ['local-health'],
-    queryFn: fetchLocalHealth,
-    staleTime: 15_000,
-    retry: false,
+    queryFn: async () => {
+      const res = await fetchLocalHealth();
+      if (!res) throw new Error('HEALTH_UNREACHABLE');
+      return res;
+    },
+    staleTime: 30_000,
+    retry: 2,
+    retryDelay: 800,
   });
+
+  // Never flash a false "offline" warning while /api/health is still checking
+  if (isLoading) return null;
 
   if (localHealth?.ok && !isAuthenticated) {
     if (localHealth.aiConfigured) return null;
@@ -36,7 +44,7 @@ export function ConfigBanner({
     );
   }
 
-  if (!isSupabaseConfigured) {
+  if (!isSupabaseConfigured && !localHealth?.ok) {
     return (
       <div
         role="status"
@@ -45,7 +53,7 @@ export function ConfigBanner({
         <div className="flex items-start gap-2">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <p className="leading-relaxed">
-            Backend service is offline. Rewriting and document scanning will resume once the service reconnects.
+            Rewriting service could not be reached right now. Please refresh or try again shortly.
           </p>
         </div>
       </div>
