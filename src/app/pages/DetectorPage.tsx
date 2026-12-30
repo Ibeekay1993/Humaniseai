@@ -71,13 +71,13 @@ function ProviderCard({ p }: { p: DetectorProviderResult }) {
 
         {p.status === 'ok' && aiPct !== null ? (
           <div>
-            <p className="text-3xl font-extrabold tabular-nums">
+            <p className="text-3xl font-semibold tabular-nums">
               {aiPct}% <span className="text-xs font-medium text-muted-foreground">AI likelihood</span>
             </p>
             <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-muted">
               <div
                 className={cn(
-                  'h-full rounded-full transition-all',
+                  'h-full rounded-full transition-[width] duration-200',
                   aiPct >= 65 ? 'bg-amber-500' : aiPct >= 30 ? 'bg-emerald-500' : 'bg-emerald-600',
                 )}
                 style={{ width: `${aiPct}%` }}

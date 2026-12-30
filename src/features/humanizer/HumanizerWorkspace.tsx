@@ -3,7 +3,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Info } from 'lucide-react';
 import { SplitTextEditor } from '@/components/editor/SplitTextEditor';
 import { ConfigBanner } from '@/components/shared/ConfigBanner';
-import { Badge } from '@/components/ui/badge';
 import { FloatingSelect } from '@/components/ui/floating-select';
 import { Slider } from '@/components/ui/slider';
 import { Switch } from '@/components/ui/switch';
@@ -171,18 +170,12 @@ export function HumanizerWorkspace({ initialProject }: { initialProject?: Writin
   const toolbar = (
     <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
       <div className="flex flex-wrap items-center gap-4">
-        {/* Custom style toggle pill */}
-        <div className="relative inline-flex items-center gap-2.5 rounded-xl border border-emerald-300/80 bg-emerald-50 px-3 py-2 dark:border-emerald-700/80 dark:bg-emerald-950/80">
-          <Badge
-            variant="soft"
-            className="absolute -top-2.5 left-2 border-emerald-300 bg-card px-1.5 py-0 text-[9px] font-bold uppercase text-emerald-800 dark:border-emerald-700 dark:bg-slate-900 dark:text-emerald-300"
-          >
-            New
-          </Badge>
+        {/* Custom style toggle */}
+        <div className="inline-flex items-center gap-2.5 rounded-xl border border-emerald-300/80 bg-emerald-50/70 px-3 py-2 dark:border-emerald-800/80 dark:bg-emerald-950/50">
           <button
             type="button"
             onClick={() => setStyleModalOpen(true)}
-            className="text-xs font-semibold text-foreground hover:text-primary"
+            className="text-xs font-semibold text-foreground transition-colors hover:text-primary"
           >
             Custom style
           </button>

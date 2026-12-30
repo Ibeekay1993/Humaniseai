@@ -24,12 +24,12 @@ import {
 import type { LanguageCode, RewriteLevel, ToneOption, UserPreferences, WritingLevel } from '@/types';
 
 const AI_PROVIDER_OPTIONS = [
-  { value: 'groq', label: 'Groq API (openai/gpt-oss-120b)' },
-  { value: 'modal', label: 'Modal.com Gateway (Groq proxy / vLLM)' },
-  { value: 'openai', label: 'OpenAI (gpt-4.1-mini)' },
-  { value: 'anthropic', label: 'Anthropic (Claude)' },
+  { value: 'groq', label: 'Groq API' },
+  { value: 'modal', label: 'Custom Gateway' },
+  { value: 'openai', label: 'OpenAI' },
+  { value: 'anthropic', label: 'Anthropic' },
   { value: 'gemini', label: 'Google Gemini' },
-  { value: 'compatible', label: 'Custom OpenAI-Compatible (Ollama / etc.)' },
+  { value: 'compatible', label: 'OpenAI-Compatible Endpoint' },
 ] as const;
 
 export function SettingsPage() {
@@ -199,37 +199,15 @@ export function SettingsPage() {
             className="w-full"
           />
           <div className="space-y-1.5">
-            <label htmlFor="ai-model" className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Model ID (click a preset or type custom)
+            <label htmlFor="ai-model" className="text-xs font-medium text-muted-foreground">
+              Model override (optional)
             </label>
             <Input
               id="ai-model"
               value={aiModel}
               onChange={(e) => setAiModel(e.target.value)}
-              placeholder={aiProvider === 'groq' || aiProvider === 'modal' ? 'openai/gpt-oss-120b' : 'gpt-4.1-mini'}
+              placeholder="Leave blank for automatic routing"
             />
-            {(aiProvider === 'groq' || aiProvider === 'modal') && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {[
-                  { id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B' },
-                  { id: 'qwen/qwen3.8-27b', label: 'Qwen 3.8 27B (fast)' },
-                  { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B' },
-                ].map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => setAiModel(preset.id)}
-                    className={`rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                      aiModel === preset.id
-                        ? 'border-emerald-400 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-200'
-                        : 'border-border text-muted-foreground hover:border-emerald-300 hover:text-foreground'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-            )}
           </div>
         </div>
 
@@ -237,38 +215,38 @@ export function SettingsPage() {
           <div className="grid gap-4 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 sm:grid-cols-2 dark:border-emerald-800 dark:bg-emerald-950/30">
             <div className="space-y-1.5 sm:col-span-2">
               <p className="text-xs font-semibold text-foreground">
-                Modal.com Gateway (e.g. Groq proxied via <code className="font-mono">modal_app.py</code>)
+                Custom Gateway Endpoint
               </p>
-              <p className="text-[11px] text-muted-foreground">
-                Deploy <code className="font-mono">modal_app.py</code> from the project root with your Modal secret <code className="font-mono">GROQ_API_KEY</code>, then paste its deployed URL below.
+              <p className="text-xs text-muted-foreground">
+                Enter your deployed server gateway URL and access token. Values are stored server-side only.
               </p>
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="modal-url" className="text-[11px] font-semibold">Modal Endpoint URL</label>
+              <label htmlFor="modal-url" className="text-xs font-medium">Gateway Endpoint URL</label>
               <Input
                 id="modal-url"
                 value={modalBaseUrl}
                 onChange={(e) => setModalBaseUrl(e.target.value)}
-                placeholder="https://you--humanize-workspace-api-fastapi-app.modal.run"
+                placeholder="https://your-endpoint.example.com"
               />
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="modal-token" className="text-[11px] font-semibold">
-                Modal Gateway Token {localConfig?.hasModalToken && '(saved)'}
+              <label htmlFor="modal-token" className="text-xs font-medium">
+                Gateway Token {localConfig?.hasModalToken && '(saved)'}
               </label>
               <Input
                 id="modal-token"
                 type="password"
                 value={modalToken}
                 onChange={(e) => setModalToken(e.target.value)}
-                placeholder={localConfig?.hasModalToken ? '•••••••• (leave blank to keep)' : 'Optional PROXY_TOKEN'}
+                placeholder={localConfig?.hasModalToken ? '•••••••• (leave blank to keep)' : 'Enter gateway token'}
               />
             </div>
           </div>
         ) : (
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <label htmlFor="ai-key" className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <label htmlFor="ai-key" className="text-xs font-medium text-muted-foreground">
                 API Key {localConfig?.hasAiApiKey && '(saved)'}
               </label>
               <Input
@@ -276,18 +254,18 @@ export function SettingsPage() {
                 type="password"
                 value={aiApiKey}
                 onChange={(e) => setAiApiKey(e.target.value)}
-                placeholder={localConfig?.hasAiApiKey ? '•••••••• (leave blank to keep)' : aiProvider === 'groq' ? 'gsk_...' : 'Enter API key'}
+                placeholder={localConfig?.hasAiApiKey ? '•••••••• (leave blank to keep)' : 'Enter API key'}
               />
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="ai-base" className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <label htmlFor="ai-base" className="text-xs font-medium text-muted-foreground">
                 Base URL (optional)
               </label>
               <Input
                 id="ai-base"
                 value={aiBaseUrl}
                 onChange={(e) => setAiBaseUrl(e.target.value)}
-                placeholder={aiProvider === 'groq' ? 'https://api.groq.com/openai/v1' : 'https://api.openai.com/v1'}
+                placeholder="Leave blank for provider default"
               />
             </div>
           </div>

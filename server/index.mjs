@@ -25,6 +25,18 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { analyzeDocumentLocally } from './document-analyzer.mjs';
+import {
+  buildHumanizeSystem,
+  buildParaphraseSystem,
+  buildPolishSystem,
+  chooseModelChain,
+  CHUNK_TARGET_WORDS,
+  chunkProseBlocks,
+  countWords,
+  PARA_SEP,
+  splitProtectedAndProse,
+  verifyRewriteIntegrity,
+} from './shared-prompts.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -35,7 +47,6 @@ const PORT = Number(process.env.HW_API_PORT ?? 8787);
 const HOST = '127.0.0.1';
 
 // NO hard word cap — documents of any length are auto-chunked!
-const CHUNK_TARGET_WORDS = 520;
 const INTER_CHUNK_DELAY_MS = 1200;
 
 const GROQ_FALLBACK_MODELS = [
@@ -120,12 +131,8 @@ function writeHistory(items) {
 }
 
 // ---------------------------------------------------------------------------
-// Helpers
+// Helpers (shared prompt/routing logic imported from ./shared-prompts.mjs)
 // ---------------------------------------------------------------------------
-function countWords(text) {
-  const t = String(text ?? '').trim();
-  return t ? t.split(/\s+/).filter(Boolean).length : 0;
-}
 
 function sendJson(res, status, data) {
   res.writeHead(status, {
@@ -160,103 +167,6 @@ async function readJsonBody(req) {
   const buf = await readBody(req);
   if (!buf.length) return {};
   return JSON.parse(buf.toString('utf8'));
-}
-
-function chunkParagraphs(text, targetWords = CHUNK_TARGET_WORDS) {
-  const paragraphs = text.replace(/\r\n/g, '\n').split(/\n{2,}/);
-  const chunks = [];
-  let current = [];
-  let currentWords = 0;
-
-  for (const p of paragraphs) {
-    const wc = countWords(p);
-    if (current.length > 0 && currentWords + wc > targetWords) {
-      chunks.push(current.join('\n\n'));
-      current = [p];
-      currentWords = wc;
-    } else {
-      current.push(p);
-      currentWords += wc;
-    }
-  }
-  if (current.length > 0) chunks.push(current.join('\n\n'));
-  return chunks.length ? chunks : [text];
-}
-
-// ---------------------------------------------------------------------------
-// Prompt builders (matching Supabase Edge Functions)
-// ---------------------------------------------------------------------------
-const LANG_NAMES = {
-  en: 'English', es: 'Spanish', fr: 'French', pt: 'Portuguese',
-  de: 'German', it: 'Italian', pl: 'Polish', uk: 'Ukrainian',
-};
-
-const REWRITE_GUIDES = {
-  quality: 'Quality mode: Careful, restrained edits smoothing phrasing and flow while staying close to the source sentence structure.',
-  balanced: 'Balanced mode: Substantially improve natural rhythm, clarity, and sentence variety while keeping every claim, citation, and paragraph intact.',
-  max: 'Max mode: Deeply restructure sentences and cadence to remove stiff, repetitive, or formulaic patterns while keeping 100% of factual meaning intact.',
-};
-
-const WRITING_GUIDES = {
-  default: 'Match the natural complexity appropriate for the source text and tone.',
-  easy: 'Use plain, direct vocabulary and clear, concise sentences.',
-  fairly_easy: 'Use approachable wording with minimal unnecessary jargon.',
-  fairly_difficult: 'Use articulate, nuanced phrasing suitable for educated readers.',
-  very_difficult: 'Use elevated, precise, discipline-appropriate syntax for expert readers.',
-};
-
-const TONE_GUIDES = {
-  natural: 'Sound authentic, clear, and thoughtfully written—neither stiff nor overly casual.',
-  academic: 'Maintain rigorous scholarly tone. Preserve technical terminology, hedging, quotations, clinical details, in-text citations, and references verbatim.',
-  professional: 'Crisp, confident workplace prose without filler.',
-  conversational: 'Warm, relaxed everyday phrasing with natural contractions where fitting.',
-  formal: 'Polished, authoritative, objective language without colloquialisms.',
-  simple: 'Straightforward words and shorter sentences while keeping every key fact.',
-  persuasive: 'Strengthen clarity, logical momentum, and emphasis without exaggerating claims.',
-};
-
-const PARAPHRASE_GUIDES = {
-  standard: 'Rewrite naturally with fresh wording while preserving meaning, tone, and approximate length.',
-  academic: 'Paraphrase into precise academic prose. Retain technical terms, numbers, clinical facts, quotations, and citations verbatim.',
-  formal: 'Rewrite in elevated, polished formal language suitable for official reports and documents.',
-  simple: 'Simplify wording and sentence structure for accessibility without dropping essential facts.',
-  flowing: 'Prioritize seamless transitions, rhythmic sentence variety, and cohesive paragraph continuity.',
-  expand: 'Elaborate carefully to improve explanations and transitions WITHOUT inventing statistics, citations, or factual evidence.',
-  shorten: 'Condense tightly by removing redundancy while retaining every core point and citation.',
-};
-
-function buildHumanizeSystem({ rewriteLevel, writingLevel, tone, language, customStyle }) {
-  const styleBlock = customStyle?.trim()
-    ? `\nAUTHOR VOICE SAMPLE (mirror cadence, sentence length variation, and word choice ONLY — do not copy facts verbatim):\n"""\n${customStyle.trim()}\n"""`
-    : '';
-  return [
-    'You are a senior editorial rewriter for Humanize Workspace.',
-    'Rewrite the provided text so it reads naturally, clearly, and coherently with genuine sentence-length variation.',
-    REWRITE_GUIDES[rewriteLevel] ?? REWRITE_GUIDES.balanced,
-    `Writing level: ${WRITING_GUIDES[writingLevel] ?? WRITING_GUIDES.default}`,
-    `Tone: ${TONE_GUIDES[tone] ?? TONE_GUIDES.natural}`,
-    `Output language: ${LANG_NAMES[language] ?? 'English'}.`,
-    'CRITICAL INTEGRITY RULES:',
-    '- Preserve factual accuracy, dates, vital signs, numbers, proper nouns, direct quotes, in-text citations (e.g. (NICE, 2016), [1]), URLs, and reference lists verbatim.',
-    '- Never fabricate references, clinical facts, statistics, or personal experiences.',
-    '- Preserve paragraph breaks, headings, and lists.',
-    '- Output ONLY the rewritten text with no preamble, no quotes around the whole answer, and no commentary.',
-    styleBlock,
-  ].filter(Boolean).join('\n');
-}
-
-function buildParaphraseSystem({ mode, language }) {
-  return [
-    'You are a precision paraphrasing assistant for Humanize Workspace.',
-    `SELECTED MODE: ${String(mode || 'standard').toUpperCase()}`,
-    PARAPHRASE_GUIDES[mode] ?? PARAPHRASE_GUIDES.standard,
-    `Output language: ${LANG_NAMES[language] ?? 'English'}.`,
-    'CRITICAL INTEGRITY RULES:',
-    '- Preserve factual accuracy, dates, figures, proper nouns, quotes, in-text citations, and references verbatim.',
-    '- Never invent evidence, citations, or claims not present in the source.',
-    '- Preserve paragraph structure, headings, and lists.',
-    '- Output ONLY the paraphrased text with no preamble or meta-commentary.',
-  ].join('\n');
 }
 
 // ---------------------------------------------------------------------------
@@ -477,110 +387,6 @@ async function callSingleChunk({ system, user, temperature = 0.55, maxTokens = 2
   throw lastErr ?? new Error('AI request failed after retries.');
 }
 
-function splitProtectedAndProse(rawText) {
-  const paragraphs = String(rawText ?? '').replace(/\r\n/g, '\n').split(/\n{2,}/);
-  const blocks = [];
-  let inReferences = false;
-
-  for (let i = 0; i < paragraphs.length; i++) {
-    const p = paragraphs[i];
-    const trimmed = p.trim();
-    if (!trimmed) continue;
-    const firstLine = trimmed.split('\n')[0].trim();
-    const wc = countWords(trimmed);
-
-    if (/^(references|bibliography|works cited|reference list)\s*:?$/i.test(firstLine)) {
-      inReferences = true;
-      blocks.push({ kind: 'protected', text: trimmed, reason: 'references' });
-      continue;
-    }
-    if (inReferences) {
-      blocks.push({ kind: 'protected', text: trimmed, reason: 'references' });
-      continue;
-    }
-    if (/^(table\s+\d+|figure\s+\d+|fig\.\s+\d+)\b/i.test(firstLine) && wc < 90) {
-      blocks.push({ kind: 'protected', text: trimmed, reason: 'caption' });
-      continue;
-    }
-    if (i <= 2 && wc <= 45 && /(student name|student id|module:|submission date|submission id|page \d+ of)/i.test(trimmed)) {
-      blocks.push({ kind: 'protected', text: trimmed, reason: 'cover' });
-      continue;
-    }
-    if (!trimmed.includes('\n') && wc <= 12 && !/[.!?]$/.test(trimmed)) {
-      blocks.push({ kind: 'protected', text: trimmed, reason: 'heading' });
-      continue;
-    }
-    blocks.push({ kind: 'prose', text: trimmed });
-  }
-  return blocks;
-}
-
-function verifyRewriteIntegrity(sourceText, rewrittenText) {
-  const extractCitations = (t) => {
-    const found = new Set();
-    const paren = t.match(/\([^)]*\b(?:19|20)\d{2}[a-z]?\b[^)]*\)/g) ?? [];
-    for (const group of paren) {
-      const years = group.match(/\b(?:19|20)\d{2}[a-z]?\b/g) ?? [];
-      for (const y of years) found.add(y);
-    }
-    const bracket = t.match(/\[\d+(?:[\s,–-]+\d+)*\]/g) ?? [];
-    for (const b of bracket) found.add(b.replace(/\s+/g, ''));
-    return found;
-  };
-
-  const extractCriticalNumbers = (t) => {
-    const matches = t.match(/\b\d+(?:[./]\d+)?\s*(?:°C|mmHg|bpm|%|mmol\/L|ml|mg|kg|trials|adults)\b/gi) ?? [];
-    return [...new Set(matches.map((m) => m.replace(/\s+/g, ' ').trim()))];
-  };
-
-  const srcCites = extractCitations(sourceText);
-  const outCites = extractCitations(rewrittenText);
-  const missingCitations = [...srcCites].filter((c) => !outCites.has(c));
-
-  const srcNums = extractCriticalNumbers(sourceText);
-  const normOut = rewrittenText.replace(/\s+/g, '').toLowerCase();
-  const missingNumbers = srcNums.filter((n) => !normOut.includes(n.replace(/\s+/g, '').toLowerCase()));
-
-  return {
-    citationsChecked: srcCites.size,
-    citationsPreserved: missingCitations.length === 0,
-    missingCitations: missingCitations.slice(0, 12),
-    numbersChecked: srcNums.length,
-    numbersPreserved: missingNumbers.length === 0,
-    missingNumbers: missingNumbers.slice(0, 12),
-  };
-}
-
-function chooseOptimalModel({ tool, mode, rewriteLevel, tone, wordCount }) {
-  // Server-side smart auto-routing (users never need to pick a model!):
-  // 1) Long docs (>700 words) or structural modes ("max", "flowing", "expand")
-  //    route to Qwen 3.8 27B (nearly 2x faster + strongest structural rewrite + lower TPM load).
-  // 2) Short-to-medium Academic / Formal / Quality prose routes to GPT-OSS 120B
-  //    for maximum formal polish and British spelling fidelity.
-  // 3) If either hits 429, fallback automatically rotates through all live models.
-  const heavyDoc = wordCount > 700;
-  const structuralMode =
-    rewriteLevel === 'max' ||
-    mode === 'flowing' ||
-    mode === 'expand' ||
-    (tool === 'paraphraser' && mode === 'simple');
-  const formalShort =
-    !heavyDoc &&
-    (tone === 'academic' ||
-      tone === 'formal' ||
-      mode === 'academic' ||
-      mode === 'formal' ||
-      rewriteLevel === 'quality');
-
-  if (heavyDoc || structuralMode) {
-    return ['qwen/qwen3.8-27b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'];
-  }
-  if (formalShort) {
-    return ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
-  }
-  return ['qwen/qwen3.8-27b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'];
-}
-
 async function callChunkedRewrite({ text, system, temperature, expandFactor = 1.3, routing = {} }) {
   const started = Date.now();
   const cfg = resolveAIProviderConfig();
@@ -593,34 +399,18 @@ async function callChunkedRewrite({ text, system, temperature, expandFactor = 1.
     if (blocks[i].kind === 'protected') finalOutputs[i] = blocks[i].text;
   }
 
-  const chunks = [];
-  let cur = [];
-  let curWords = 0;
-  for (const pb of proseBlocks) {
-    const wc = countWords(pb.text);
-    if (cur.length > 0 && curWords + wc > CHUNK_TARGET_WORDS) {
-      chunks.push(cur);
-      cur = [pb];
-      curWords = wc;
-    } else {
-      cur.push(pb);
-      curWords += wc;
-    }
-  }
-  if (cur.length > 0) chunks.push(cur);
-
+  const chunks = chunkProseBlocks(proseBlocks, CHUNK_TARGET_WORDS);
   const totalWords = countWords(text);
   const smartChain =
     cfg.ok && (cfg.provider === 'modal' || cfg.provider === 'groq')
-      ? chooseOptimalModel({ ...routing, wordCount: totalWords })
+      ? chooseModelChain({ ...routing, wordCount: totalWords })
       : [cfg.ok ? cfg.model : ''];
 
   let meta = { provider: '', model: '' };
-  const SEP = '\n\n[[HW_PARA_SEP]]\n\n';
 
   for (let i = 0; i < chunks.length; i++) {
     const group = chunks[i];
-    const joined = group.length === 1 ? group[0].text : group.map((g) => g.text).join(SEP);
+    const joined = group.length === 1 ? group[0].text : group.map((g) => g.text).join(PARA_SEP);
     const wc = countWords(joined);
     const maxTokens = Math.min(2600, Math.max(384, Math.ceil(wc * 1.75 * expandFactor)));
     const groupSystem =
@@ -668,14 +458,7 @@ async function callChunkedRewrite({ text, system, temperature, expandFactor = 1.
 
     if (enableTwoPass) {
       try {
-        const polishSystem = [
-          'You are a senior academic copy-editor performing a final polish pass.',
-          'Refine phrasing for authentic human cadence, natural transitions, and varied sentence lengths (mix short punchy sentences with longer analytical ones).',
-          'Remove any leftover stiff or formulaic transition words (e.g., "Furthermore", "Moreover", "Additionally", "In conclusion", "It is essential that").',
-          'Preserve original spelling convention (British vs American), ALL in-text citations, numbers, units, and clinical facts verbatim.',
-          'Do NOT add meta-commentary or invent facts.',
-          group.length > 1 ? 'Keep every [[HW_PARA_SEP]] delimiter on its own line in exact order.' : '',
-        ].filter(Boolean).join('\n');
+        const polishSystem = buildPolishSystem({ multiParagraph: group.length > 1 });
 
         const polished = await callSingleChunk({
           system: polishSystem,

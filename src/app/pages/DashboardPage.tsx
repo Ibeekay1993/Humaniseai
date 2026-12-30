@@ -79,12 +79,12 @@ export function DashboardPage() {
               {usage?.aiConfigured === false ? 'AI key missing on server' : 'Active'}
             </Badge>
           </div>
-          <p className="mt-2 text-3xl font-extrabold tabular-nums">
+          <p className="mt-2 text-3xl font-semibold tabular-nums">
             {formatNumber(remaining)}{' '}
             <span className="text-base font-normal text-muted-foreground">words remaining</span>
           </p>
           <div className="mt-4 h-2.5 w-full overflow-hidden rounded-full bg-muted">
-            <div className="h-full rounded-full bg-brand-500 transition-all" style={{ width: `${percentUsed}%` }} />
+            <div className="h-full rounded-full bg-brand-500 transition-[width] duration-200" style={{ width: `${percentUsed}%` }} />
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
             {formatNumber(used)} used of {formatNumber(allowance)} monthly words ({percentUsed}%)
@@ -94,7 +94,7 @@ export function DashboardPage() {
         <Card className="flex flex-col justify-between p-5">
           <div>
             <h2 className="text-sm font-semibold text-muted-foreground">Saved Drafts</h2>
-            <p className="mt-2 text-3xl font-extrabold tabular-nums">{history?.length ?? 0}</p>
+            <p className="mt-2 text-3xl font-semibold tabular-nums">{history?.length ?? 0}</p>
           </div>
           <Link to="/history" className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline">
             <History className="h-3.5 w-3.5" /> View writing history <ArrowRight className="h-3 w-3" />

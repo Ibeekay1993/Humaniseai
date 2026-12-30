@@ -24,4 +24,4 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
   : null;
 
 export const supabaseConfigMessage =
-  'Connect your Supabase project by setting VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY in .env (and AI_API_KEY in Edge Function secrets) to enable authentication, saved history, and live AI rewriting.';
+  'Account sign-in and cloud history are disabled until the workspace database is connected.';

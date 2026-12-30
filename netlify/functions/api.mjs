@@ -2,61 +2,27 @@
  * Humanize Workspace — Production Netlify Serverless API
  *
  * Powers ALL /api/* routes on Netlify using server-side env vars ONLY:
- *   MODAL_BASE_URL  (e.g. https://ibeekay1993--humanize-workspace-api-fastapi-app.us-east.modal.run)
- *   MODAL_TOKEN     (matches Modal secret PROXY_TOKEN)
+ *   MODAL_BASE_URL  (e.g. https://<account>--<app>.modal.run)
+ *   MODAL_TOKEN     (matching server gateway token)
  *
  * Zero secrets are ever exposed in browser JS.
  */
 
 import crypto from 'node:crypto';
 import { analyzeDocumentLocally } from '../../server/document-analyzer.mjs';
+import {
+  buildHumanizeSystem,
+  buildParaphraseSystem,
+  buildPolishSystem,
+  chooseModelChain,
+  chunkProseBlocks,
+  countWords,
+  PARA_SEP,
+  splitProtectedAndProse,
+  verifyRewriteIntegrity,
+} from '../../server/shared-prompts.mjs';
 
-const CHUNK_TARGET_WORDS = 520;
 const INTER_CHUNK_DELAY_MS = 1000;
-
-const LANG_NAMES = {
-  en: 'English', es: 'Spanish', fr: 'French', pt: 'Portuguese',
-  de: 'German', it: 'Italian', pl: 'Polish', uk: 'Ukrainian',
-};
-
-const REWRITE_GUIDES = {
-  quality: 'Quality mode: Careful, restrained edits smoothing phrasing and flow while staying close to the source sentence structure.',
-  balanced: 'Balanced mode: Substantially improve natural rhythm, clarity, and sentence variety while keeping every claim, citation, and paragraph intact.',
-  max: 'Max mode: Deeply restructure sentences and cadence to remove stiff, repetitive, or formulaic patterns while keeping 100% of factual meaning intact.',
-};
-
-const WRITING_GUIDES = {
-  default: 'Match the natural complexity appropriate for the source text and tone.',
-  easy: 'Use plain, direct vocabulary and clear, concise sentences.',
-  fairly_easy: 'Use approachable wording with minimal unnecessary jargon.',
-  fairly_difficult: 'Use articulate, nuanced phrasing suitable for educated readers.',
-  very_difficult: 'Use elevated, precise, discipline-appropriate syntax for expert readers.',
-};
-
-const TONE_GUIDES = {
-  natural: 'Sound authentic, clear, and thoughtfully written—neither stiff nor overly casual.',
-  academic: 'Maintain rigorous scholarly tone. Preserve technical terminology, hedging, quotations, clinical details, in-text citations, and references verbatim.',
-  professional: 'Crisp, confident workplace prose without filler.',
-  conversational: 'Warm, relaxed everyday phrasing with natural contractions where fitting.',
-  formal: 'Polished, authoritative, objective language without colloquialisms.',
-  simple: 'Straightforward words and shorter sentences while keeping every key fact.',
-  persuasive: 'Strengthen clarity, logical momentum, and emphasis without exaggerating claims.',
-};
-
-const PARAPHRASE_GUIDES = {
-  standard: 'Rewrite naturally with fresh wording while preserving meaning, tone, and approximate length.',
-  academic: 'Paraphrase into precise academic prose. Retain technical terms, numbers, clinical facts, quotations, and citations verbatim.',
-  formal: 'Rewrite in elevated, polished formal language suitable for official reports and documents.',
-  simple: 'Simplify wording and sentence structure for accessibility without dropping essential facts.',
-  flowing: 'Prioritize seamless transitions, rhythmic sentence variety, and cohesive paragraph continuity.',
-  expand: 'Elaborate carefully to improve explanations and transitions WITHOUT inventing statistics, citations, or factual evidence.',
-  shorten: 'Condense tightly by removing redundancy while retaining every core point and citation.',
-};
-
-function countWords(text) {
-  const t = String(text ?? '').trim();
-  return t ? t.split(/\s+/).filter(Boolean).length : 0;
-}
 
 function getModalConfig() {
   const baseUrl = (process.env.MODAL_BASE_URL ?? '').trim().replace(/\/+$/, '');
@@ -74,76 +40,6 @@ function jsonResp(statusCode, data) {
     },
     body: JSON.stringify(data),
   };
-}
-
-function splitProtectedAndProse(rawText) {
-  const paragraphs = String(rawText ?? '').replace(/\r\n/g, '\n').split(/\n{2,}/);
-  const blocks = [];
-  let inReferences = false;
-  for (let i = 0; i < paragraphs.length; i++) {
-    const trimmed = paragraphs[i].trim();
-    if (!trimmed) continue;
-    const firstLine = trimmed.split('\n')[0].trim();
-    const wc = countWords(trimmed);
-    if (/^(references|bibliography|works cited|reference list)\s*:?$/i.test(firstLine)) {
-      inReferences = true;
-      blocks.push({ kind: 'protected', text: trimmed });
-      continue;
-    }
-    if (inReferences) {
-      blocks.push({ kind: 'protected', text: trimmed });
-      continue;
-    }
-    if (/^(table\s+\d+|figure\s+\d+|fig\.\s+\d+)\b/i.test(firstLine) && wc < 90) {
-      blocks.push({ kind: 'protected', text: trimmed });
-      continue;
-    }
-    if (i <= 2 && wc <= 45 && /(student name|student id|module:|submission date|submission id|page \d+ of)/i.test(trimmed)) {
-      blocks.push({ kind: 'protected', text: trimmed });
-      continue;
-    }
-    if (!trimmed.includes('\n') && wc <= 12 && !/[.!?]$/.test(trimmed)) {
-      blocks.push({ kind: 'protected', text: trimmed });
-      continue;
-    }
-    blocks.push({ kind: 'prose', text: trimmed });
-  }
-  return blocks;
-}
-
-function verifyRewriteIntegrity(sourceText, rewrittenText) {
-  const extractCitations = (t) => {
-    const found = new Set();
-    for (const group of t.match(/\([^)]*\b(?:19|20)\d{2}[a-z]?\b[^)]*\)/g) ?? []) {
-      for (const y of group.match(/\b(?:19|20)\d{2}[a-z]?\b/g) ?? []) found.add(y);
-    }
-    for (const b of t.match(/\[\d+(?:[\s,–-]+\d+)*\]/g) ?? []) found.add(b.replace(/\s+/g, ''));
-    return found;
-  };
-  const extractNums = (t) => [...new Set((t.match(/\b\d+(?:[./]\d+)?\s*(?:°C|mmHg|bpm|%|mmol\/L|ml|mg|kg)\b/gi) ?? []).map((m) => m.replace(/\s+/g, ' ').trim()))];
-  const srcC = extractCitations(sourceText);
-  const outC = extractCitations(rewrittenText);
-  const missingCitations = [...srcC].filter((c) => !outC.has(c));
-  const srcN = extractNums(sourceText);
-  const normOut = rewrittenText.replace(/\s+/g, '').toLowerCase();
-  const missingNumbers = srcN.filter((n) => !normOut.includes(n.replace(/\s+/g, '').toLowerCase()));
-  return {
-    citationsChecked: srcC.size,
-    citationsPreserved: missingCitations.length === 0,
-    missingCitations: missingCitations.slice(0, 12),
-    numbersChecked: srcN.length,
-    numbersPreserved: missingNumbers.length === 0,
-    missingNumbers: missingNumbers.slice(0, 12),
-  };
-}
-
-function chooseModelChain({ tool, mode, rewriteLevel, tone, wordCount }) {
-  const heavyDoc = wordCount > 700;
-  const structural = rewriteLevel === 'max' || mode === 'flowing' || mode === 'expand' || (tool === 'paraphraser' && mode === 'simple');
-  const formalShort = !heavyDoc && (tone === 'academic' || tone === 'formal' || mode === 'academic' || mode === 'formal' || rewriteLevel === 'quality');
-  if (heavyDoc || structural) return ['qwen/qwen3.8-27b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'];
-  if (formalShort) return ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
-  return ['qwen/qwen3.8-27b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'];
 }
 
 function parseRetryMs(bodyText, header) {
@@ -200,30 +96,14 @@ async function runChunkedRewrite({ text, system, temperature, expandFactor, rout
   const finalOutputs = new Array(blocks.length);
   blocks.forEach((b, i) => { if (b.kind === 'protected') finalOutputs[i] = b.text; });
 
-  const chunks = [];
-  let cur = [];
-  let curWords = 0;
-  for (const pb of proseBlocks) {
-    const wc = countWords(pb.text);
-    if (cur.length > 0 && curWords + wc > CHUNK_TARGET_WORDS) {
-      chunks.push(cur);
-      cur = [pb];
-      curWords = wc;
-    } else {
-      cur.push(pb);
-      curWords += wc;
-    }
-  }
-  if (cur.length > 0) chunks.push(cur);
-
+  const chunks = chunkProseBlocks(proseBlocks);
   const totalWords = countWords(text);
   const chain = chooseModelChain({ ...routing, wordCount: totalWords });
-  const SEP = '\n\n[[HW_PARA_SEP]]\n\n';
   let chosenModel = chain[0];
 
   for (let i = 0; i < chunks.length; i++) {
     const group = chunks[i];
-    const joined = group.length === 1 ? group[0].text : group.map((g) => g.text).join(SEP);
+    const joined = group.length === 1 ? group[0].text : group.map((g) => g.text).join(PARA_SEP);
     const wc = countWords(joined);
     const maxTokens = Math.min(2600, Math.max(384, Math.ceil(wc * 1.75 * expandFactor)));
     const sys = group.length > 1 ? `${system}\nKeep every [[HW_PARA_SEP]] delimiter on its own line in exact order.` : system;
@@ -244,13 +124,7 @@ async function runChunkedRewrite({ text, system, temperature, expandFactor, rout
     // Optional Pass 2 polish on modest Balanced/Max Humanizer runs
     if (routing.tool === 'humanizer' && (routing.rewriteLevel === 'balanced' || routing.rewriteLevel === 'max') && totalWords <= 1800 && chosenModel === 'qwen/qwen3.8-27b') {
       try {
-        const polishSys = [
-          'You are a senior academic copy-editor performing a final polish pass.',
-          'Refine phrasing for authentic human cadence, natural transitions, and varied sentence lengths.',
-          'Remove leftover stiff transitions ("Furthermore", "Moreover", "Additionally", "In conclusion", "It is essential that").',
-          'Preserve spelling convention, ALL in-text citations, numbers, units, and clinical facts verbatim.',
-          group.length > 1 ? 'Keep every [[HW_PARA_SEP]] delimiter on its own line in exact order.' : '',
-        ].filter(Boolean).join('\n');
+        const polishSys = buildPolishSystem({ multiParagraph: group.length > 1 });
         const polished = await callModalChat({ system: polishSys, user: out, model: 'openai/gpt-oss-120b', temperature: 0.45, maxTokens });
         if (polished) out = polished;
       } catch {
@@ -334,20 +208,13 @@ export async function handler(event) {
     if (path === '/humanize' && method === 'POST') {
       const text = String(body.text ?? '').trim();
       if (!text) return jsonResp(400, { error: 'EMPTY_TEXT', message: 'Please enter text to humanize.' });
-      const styleBlock = body.customStyle?.trim()
-        ? `\nAUTHOR VOICE SAMPLE (mirror cadence only — do not copy facts verbatim):\n"""\n${body.customStyle.trim()}\n"""`
-        : '';
-      const system = [
-        'You are a senior editorial rewriter for Humanize Workspace.',
-        'Rewrite the provided text naturally with genuine sentence-length variation.',
-        REWRITE_GUIDES[body.rewriteLevel] ?? REWRITE_GUIDES.balanced,
-        `Writing level: ${WRITING_GUIDES[body.writingLevel] ?? WRITING_GUIDES.default}`,
-        `Tone: ${TONE_GUIDES[body.tone] ?? TONE_GUIDES.natural}`,
-        `Output language: ${LANG_NAMES[body.language] ?? 'English'}.`,
-        '- Preserve factual accuracy, dates, vital signs, numbers, proper nouns, direct quotes, in-text citations, URLs, and references verbatim.',
-        '- Output ONLY the rewritten text.',
-        styleBlock,
-      ].filter(Boolean).join('\n');
+      const system = buildHumanizeSystem({
+        rewriteLevel: body.rewriteLevel,
+        writingLevel: body.writingLevel,
+        tone: body.tone,
+        language: body.language,
+        customStyle: body.customStyle,
+      });
       const temp = body.rewriteLevel === 'quality' ? 0.35 : body.rewriteLevel === 'max' ? 0.78 : 0.58;
       const res = await runChunkedRewrite({
         text,
@@ -377,14 +244,7 @@ export async function handler(event) {
       const text = String(body.text ?? '').trim();
       if (!text) return jsonResp(400, { error: 'EMPTY_TEXT', message: 'Please enter text to paraphrase.' });
       const mode = body.mode ?? 'standard';
-      const system = [
-        'You are a precision paraphrasing assistant for Humanize Workspace.',
-        `SELECTED MODE: ${String(mode).toUpperCase()}`,
-        PARAPHRASE_GUIDES[mode] ?? PARAPHRASE_GUIDES.standard,
-        `Output language: ${LANG_NAMES[body.language] ?? 'English'}.`,
-        '- Preserve factual accuracy, numbers, quotes, in-text citations, and references verbatim.',
-        '- Output ONLY the paraphrased text.',
-      ].join('\n');
+      const system = buildParaphraseSystem({ mode, language: body.language });
       const temp = mode === 'academic' || mode === 'formal' ? 0.35 : mode === 'expand' ? 0.65 : 0.5;
       const res = await runChunkedRewrite({
         text,

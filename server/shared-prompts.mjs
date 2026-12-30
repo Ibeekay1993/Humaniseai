@@ -1,0 +1,232 @@
+/**
+ * Shared prompt builders, protected-section parsing, integrity verification,
+ * and automatic model routing used by BOTH local Node server and Netlify Functions.
+ * Pure module: zero secrets, zero filesystem dependencies.
+ */
+
+export const CHUNK_TARGET_WORDS = 520;
+export const PARA_SEP = '\n\n[[HW_PARA_SEP]]\n\n';
+
+export const LANG_NAMES = {
+  en: 'English',
+  es: 'Spanish',
+  fr: 'French',
+  pt: 'Portuguese',
+  de: 'German',
+  it: 'Italian',
+  pl: 'Polish',
+  uk: 'Ukrainian',
+};
+
+export const REWRITE_GUIDES = {
+  quality:
+    'Quality mode: Careful, restrained edits smoothing phrasing and flow while staying close to the source sentence structure.',
+  balanced:
+    'Balanced mode: Substantially improve natural rhythm, clarity, and sentence variety while keeping every claim, citation, and paragraph intact.',
+  max:
+    'Max mode: Deeply restructure sentences and cadence to remove stiff, repetitive, or formulaic patterns while keeping 100% of factual meaning intact.',
+};
+
+export const WRITING_GUIDES = {
+  default: 'Match the natural complexity appropriate for the source text and tone.',
+  easy: 'Use plain, direct vocabulary and clear, concise sentences.',
+  fairly_easy: 'Use approachable wording with minimal unnecessary jargon.',
+  fairly_difficult: 'Use articulate, nuanced phrasing suitable for educated readers.',
+  very_difficult: 'Use elevated, precise, discipline-appropriate syntax for expert readers.',
+};
+
+export const TONE_GUIDES = {
+  natural: 'Sound authentic, clear, and thoughtfully written—neither stiff nor overly casual.',
+  academic:
+    'Maintain rigorous scholarly tone. Preserve technical terminology, hedging, quotations, clinical details, in-text citations, and references verbatim.',
+  professional: 'Crisp, confident workplace prose without filler.',
+  conversational: 'Warm, relaxed everyday phrasing with natural contractions where fitting.',
+  formal: 'Polished, authoritative, objective language without colloquialisms.',
+  simple: 'Straightforward words and shorter sentences while keeping every key fact.',
+  persuasive: 'Strengthen clarity, logical momentum, and emphasis without exaggerating claims.',
+};
+
+export const PARAPHRASE_GUIDES = {
+  standard: 'Rewrite naturally with fresh wording while preserving meaning, tone, and approximate length.',
+  academic:
+    'Paraphrase into precise academic prose. Retain technical terms, numbers, clinical facts, quotations, and citations verbatim.',
+  formal: 'Rewrite in elevated, polished formal language suitable for official reports and documents.',
+  simple: 'Simplify wording and sentence structure for accessibility without dropping essential facts.',
+  flowing: 'Prioritize seamless transitions, rhythmic sentence variety, and cohesive paragraph continuity.',
+  expand:
+    'Elaborate carefully to improve explanations and transitions WITHOUT inventing statistics, citations, or factual evidence.',
+  shorten: 'Condense tightly by removing redundancy while retaining every core point and citation.',
+};
+
+export function countWords(text) {
+  const t = String(text ?? '').trim();
+  return t ? t.split(/\s+/).filter(Boolean).length : 0;
+}
+
+export function buildHumanizeSystem({ rewriteLevel, writingLevel, tone, language, customStyle }) {
+  const styleBlock = customStyle?.trim()
+    ? `\nAUTHOR VOICE SAMPLE (mirror cadence, sentence length variation, and word choice ONLY — do not copy facts verbatim):\n"""\n${customStyle.trim()}\n"""`
+    : '';
+  return [
+    'You are a senior editorial rewriter for Humanize Workspace.',
+    'Rewrite the provided text so it reads naturally, clearly, and coherently with genuine sentence-length variation.',
+    REWRITE_GUIDES[rewriteLevel] ?? REWRITE_GUIDES.balanced,
+    `Writing level: ${WRITING_GUIDES[writingLevel] ?? WRITING_GUIDES.default}`,
+    `Tone: ${TONE_GUIDES[tone] ?? TONE_GUIDES.natural}`,
+    `Output language: ${LANG_NAMES[language] ?? 'English'}.`,
+    'CRITICAL INTEGRITY RULES:',
+    '- Preserve factual accuracy, dates, vital signs, numbers, proper nouns, direct quotes, in-text citations (e.g. (NICE, 2016), [1]), URLs, and reference lists verbatim.',
+    '- Never fabricate references, clinical facts, statistics, or personal experiences.',
+    '- Preserve paragraph breaks, headings, and lists.',
+    '- Output ONLY the rewritten text with no preamble, no quotes around the whole answer, and no commentary.',
+    styleBlock,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function buildParaphraseSystem({ mode, language }) {
+  return [
+    'You are a precision paraphrasing assistant for Humanize Workspace.',
+    `SELECTED MODE: ${String(mode || 'standard').toUpperCase()}`,
+    PARAPHRASE_GUIDES[mode] ?? PARAPHRASE_GUIDES.standard,
+    `Output language: ${LANG_NAMES[language] ?? 'English'}.`,
+    'CRITICAL INTEGRITY RULES:',
+    '- Preserve factual accuracy, dates, figures, proper nouns, quotes, in-text citations, and references verbatim.',
+    '- Never invent evidence, citations, or claims not present in the source.',
+    '- Preserve paragraph structure, headings, and lists.',
+    '- Output ONLY the paraphrased text with no preamble or meta-commentary.',
+  ].join('\n');
+}
+
+export function buildPolishSystem({ multiParagraph }) {
+  return [
+    'You are a senior academic copy-editor performing a final polish pass.',
+    'Refine phrasing for authentic human cadence, natural transitions, and varied sentence lengths (mix short punchy sentences with longer analytical ones).',
+    'Remove any leftover stiff or formulaic transition words (e.g., "Furthermore", "Moreover", "Additionally", "In conclusion", "It is essential that").',
+    'Preserve original spelling convention (British vs American), ALL in-text citations, numbers, units, and clinical facts verbatim.',
+    'Do NOT add meta-commentary or invent facts.',
+    multiParagraph ? 'Keep every [[HW_PARA_SEP]] delimiter on its own line in exact order.' : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function splitProtectedAndProse(rawText) {
+  const paragraphs = String(rawText ?? '')
+    .replace(/\r\n/g, '\n')
+    .split(/\n{2,}/);
+  const blocks = [];
+  let inReferences = false;
+
+  for (let i = 0; i < paragraphs.length; i++) {
+    const trimmed = paragraphs[i].trim();
+    if (!trimmed) continue;
+    const firstLine = trimmed.split('\n')[0].trim();
+    const wc = countWords(trimmed);
+
+    if (/^(references|bibliography|works cited|reference list)\s*:?$/i.test(firstLine)) {
+      inReferences = true;
+      blocks.push({ kind: 'protected', text: trimmed, reason: 'references' });
+      continue;
+    }
+    if (inReferences) {
+      blocks.push({ kind: 'protected', text: trimmed, reason: 'references' });
+      continue;
+    }
+    if (/^(table\s+\d+|figure\s+\d+|fig\.\s+\d+)\b/i.test(firstLine) && wc < 90) {
+      blocks.push({ kind: 'protected', text: trimmed, reason: 'caption' });
+      continue;
+    }
+    if (
+      i <= 2 &&
+      wc <= 45 &&
+      /(student name|student id|module:|submission date|submission id|page \d+ of)/i.test(trimmed)
+    ) {
+      blocks.push({ kind: 'protected', text: trimmed, reason: 'cover' });
+      continue;
+    }
+    if (!trimmed.includes('\n') && wc <= 12 && !/[.!?]$/.test(trimmed)) {
+      blocks.push({ kind: 'protected', text: trimmed, reason: 'heading' });
+      continue;
+    }
+    blocks.push({ kind: 'prose', text: trimmed });
+  }
+  return blocks;
+}
+
+export function verifyRewriteIntegrity(sourceText, rewrittenText) {
+  const extractCitations = (t) => {
+    const found = new Set();
+    for (const group of t.match(/\([^)]*\b(?:19|20)\d{2}[a-z]?\b[^)]*\)/g) ?? []) {
+      for (const y of group.match(/\b(?:19|20)\d{2}[a-z]?\b/g) ?? []) found.add(y);
+    }
+    for (const b of t.match(/\[\d+(?:[\s,–-]+\d+)*\]/g) ?? []) found.add(b.replace(/\s+/g, ''));
+    return found;
+  };
+  const extractCriticalNumbers = (t) => {
+    const matches =
+      t.match(/\b\d+(?:[./]\d+)?\s*(?:°C|mmHg|bpm|%|mmol\/L|ml|mg|kg|trials|adults)\b/gi) ?? [];
+    return [...new Set(matches.map((m) => m.replace(/\s+/g, ' ').trim()))];
+  };
+
+  const srcCites = extractCitations(sourceText);
+  const outCites = extractCitations(rewrittenText);
+  const missingCitations = [...srcCites].filter((c) => !outCites.has(c));
+
+  const srcNums = extractCriticalNumbers(sourceText);
+  const normOut = rewrittenText.replace(/\s+/g, '').toLowerCase();
+  const missingNumbers = srcNums.filter((n) => !normOut.includes(n.replace(/\s+/g, '').toLowerCase()));
+
+  return {
+    citationsChecked: srcCites.size,
+    citationsPreserved: missingCitations.length === 0,
+    missingCitations: missingCitations.slice(0, 12),
+    numbersChecked: srcNums.length,
+    numbersPreserved: missingNumbers.length === 0,
+    missingNumbers: missingNumbers.slice(0, 12),
+  };
+}
+
+export function chooseModelChain({ tool, mode, rewriteLevel, tone, wordCount }) {
+  const heavyDoc = wordCount > 700;
+  const structural =
+    rewriteLevel === 'max' ||
+    mode === 'flowing' ||
+    mode === 'expand' ||
+    (tool === 'paraphraser' && mode === 'simple');
+  const formalShort =
+    !heavyDoc &&
+    (tone === 'academic' ||
+      tone === 'formal' ||
+      mode === 'academic' ||
+      mode === 'formal' ||
+      rewriteLevel === 'quality');
+
+  if (heavyDoc || structural) {
+    return ['qwen/qwen3.8-27b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'];
+  }
+  if (formalShort) {
+    return ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
+  }
+  return ['qwen/qwen3.8-27b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'];
+}
+
+export function chunkProseBlocks(proseBlocks, targetWords = CHUNK_TARGET_WORDS) {
+  const chunks = [];
+  let cur = [];
+  let curWords = 0;
+  for (const pb of proseBlocks) {
+    const wc = countWords(pb.text);
+    if (cur.length > 0 && curWords + wc > targetWords) {
+      chunks.push(cur);
+      cur = [pb];
+      curWords = wc;
+    } else {
+      cur.push(pb);
+      curWords += wc;
+    }
+  }
+  if (cur.length > 0) chunks.push(cur);
+  return chunks;
+}

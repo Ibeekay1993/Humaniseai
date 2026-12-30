@@ -13,7 +13,7 @@ export function GuidePage() {
   return (
     <section className="mx-auto max-w-3xl space-y-6 px-4 py-12 sm:px-6">
       <div>
-        <h1 className="flex items-center gap-2.5 text-3xl font-extrabold tracking-tight">
+        <h1 className="flex items-center gap-2.5 text-3xl font-semibold tracking-tight">
           <BookOpen className="h-7 w-7 text-primary" />
           How to use
         </h1>
