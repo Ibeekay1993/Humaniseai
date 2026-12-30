@@ -9,22 +9,26 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
-  Moon,
   Repeat2,
   Settings,
   SlidersHorizontal,
-  Sun,
   X,
 } from 'lucide-react';
 import { BrandLogo } from '@/components/shared/BrandLogo';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/features/authentication/AuthContext';
-import { useTheme } from '@/hooks/useTheme';
 import { cn } from '@/lib/utils';
 
-const PRIMARY_MODES = [
-  { to: '/humanizer', label: 'Humanize', icon: SlidersHorizontal },
-  { to: '/detector', label: 'Check AI', icon: FileSearch },
+const PRIMARY_LINKS = [
+  { to: '/', label: 'Home', end: true },
+  { to: '/humanizer', label: 'Humanize' },
+  { to: '/detector', label: 'Check AI' },
+  { to: '/paraphraser', label: 'Paraphraser' },
+];
+
+const UTILITY_LINKS = [
+  { to: '/history', label: 'History' },
+  { to: '/guide', label: 'How to use' },
 ];
 
 const DRAWER_LINKS = [
@@ -37,16 +41,8 @@ const DRAWER_LINKS = [
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
-const DESKTOP_SECONDARY = [
-  { to: '/', label: 'Home', end: true },
-  { to: '/paraphraser', label: 'Paraphraser' },
-  { to: '/history', label: 'History' },
-  { to: '/guide', label: 'How to use' },
-];
-
 export function AppHeader() {
   const { user, signOut } = useAuth();
-  const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -73,10 +69,18 @@ export function AppHeader() {
     navigate('/');
   };
 
+  const navLinkClass = ({ isActive }: { isActive: boolean }) =>
+    cn(
+      'inline-flex h-9 items-center whitespace-nowrap rounded-lg px-3 text-sm font-medium transition-colors',
+      isActive
+        ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/35'
+        : 'text-slate-300 hover:bg-white/5 hover:text-white',
+    );
+
   return (
     <>
       <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[var(--surface-header)] text-[var(--surface-header-fg)]">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
           <Link
             to="/"
             className="shrink-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
@@ -84,55 +88,27 @@ export function AppHeader() {
             <BrandLogo />
           </Link>
 
-          <nav aria-label="Main navigation" className="hidden items-center gap-3 md:flex">
-            {/* Two prominent primary menus: Humanize | Check AI */}
-            <div className="inline-flex items-center rounded-xl border border-slate-700/80 bg-slate-900/70 p-1">
-              {PRIMARY_MODES.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  className={({ isActive }) =>
-                    cn(
-                      'rounded-lg px-4 py-1.5 text-sm font-semibold transition-colors',
-                      isActive
-                        ? 'bg-emerald-500 text-slate-950 shadow-sm'
-                        : 'text-slate-200 hover:bg-white/5 hover:text-white',
-                    )
-                  }
-                >
-                  {item.label}
-                </NavLink>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-0.5">
-              {DESKTOP_SECONDARY.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.end}
-                  className={({ isActive }) =>
-                    cn(
-                      'rounded-md px-3 py-2 text-sm font-medium transition-colors',
-                      isActive
-                        ? 'text-emerald-300'
-                        : 'text-slate-300 hover:bg-white/5 hover:text-white',
-                    )
-                  }
-                >
-                  {item.label}
-                </NavLink>
-              ))}
-            </div>
+          <nav aria-label="Main navigation" className="hidden items-center gap-1 md:flex">
+            {PRIMARY_LINKS.map((item) => (
+              <NavLink key={item.to} to={item.to} end={item.end} className={navLinkClass}>
+                {item.label}
+              </NavLink>
+            ))}
+            <span aria-hidden="true" className="mx-2 h-4 w-px bg-slate-700/80" />
+            {UTILITY_LINKS.map((item) => (
+              <NavLink key={item.to} to={item.to} className={navLinkClass}>
+                {item.label}
+              </NavLink>
+            ))}
           </nav>
 
-          <div className="hidden items-center gap-2.5 md:flex">
+          <div className="hidden shrink-0 items-center gap-2 md:flex">
             {user ? (
               <div className="relative">
                 <button
                   type="button"
                   onClick={() => setAccountOpen((o) => !o)}
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900/70 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-slate-600 hover:text-white"
+                  className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-700 bg-slate-900/70 px-3 text-xs font-medium text-slate-200 transition-colors hover:border-slate-600 hover:text-white"
                 >
                   <span className="max-w-[140px] truncate">{user.email}</span>
                   <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
@@ -160,43 +136,27 @@ export function AppHeader() {
               </div>
             ) : (
               <>
-                <Button variant="outlineDark" size="sm" className="h-9 px-4" onClick={() => navigate('/login')}>
+                <Link
+                  to="/login"
+                  className="inline-flex h-9 items-center whitespace-nowrap rounded-lg px-3 text-sm font-medium text-slate-300 transition-colors hover:text-white"
+                >
                   Log in
-                </Button>
+                </Link>
                 <Button variant="brand" size="sm" className="h-9 px-4" onClick={() => navigate('/signup')}>
                   Sign up
                 </Button>
               </>
             )}
-
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-transparent text-slate-300 transition-colors hover:border-slate-700 hover:bg-white/5 hover:text-white"
-            >
-              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </button>
           </div>
 
-          <div className="flex items-center gap-1.5 md:hidden">
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-300 hover:bg-white/5 hover:text-white"
-            >
-              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </button>
-            <button
-              type="button"
-              aria-label="Open menu"
-              onClick={() => setDrawerOpen(true)}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-200 hover:bg-white/10"
-            >
-              <Menu className="h-5 w-5" />
-            </button>
-          </div>
+          <button
+            type="button"
+            aria-label="Open menu"
+            onClick={() => setDrawerOpen(true)}
+            className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-200 hover:bg-white/10 md:hidden"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
         </div>
       </header>
 
