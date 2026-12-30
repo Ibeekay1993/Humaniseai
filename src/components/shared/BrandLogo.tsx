@@ -6,24 +6,24 @@ export function BrandLogo({ className }: { className?: string }) {
       <svg
         width="28"
         height="28"
-        viewBox="0 0 28 28"
+        viewBox="0 0 32 32"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
         aria-hidden="true"
         className="shrink-0"
       >
-        <rect x="2" y="2" width="24" height="24" rx="7" className="fill-emerald-500/20 stroke-emerald-400" strokeWidth="1.5" />
+        <rect width="32" height="32" rx="8" fill="#059669" />
         <path
-          d="M8.5 18.5C10.5 13 12 9.5 14 9.5C16 9.5 14.5 18.5 17 18.5C18.5 18.5 19.5 15.5 20.5 12"
-          stroke="#34d399"
-          strokeWidth="2"
+          d="M9 21.5C11.2 14.5 13 10.5 15.2 10.5C17.4 10.5 15.8 21.5 18.6 21.5C20.4 21.5 21.8 18 23 13.5"
+          stroke="#ffffff"
+          strokeWidth="2.6"
           strokeLinecap="round"
           strokeLinejoin="round"
         />
-        <circle cx="20.5" cy="9.5" r="1.4" fill="#a7f3d0" />
+        <circle cx="23" cy="10" r="1.8" fill="#d1fae5" />
       </svg>
-      <span className="text-[15px] font-bold tracking-tight text-white">
-        Humanize<span className="font-medium text-emerald-300">Workspace</span>
+      <span className="text-[15px] font-semibold tracking-tight text-white">
+        Humanize<span className="font-normal text-emerald-300">Workspace</span>
       </span>
     </span>
   );
