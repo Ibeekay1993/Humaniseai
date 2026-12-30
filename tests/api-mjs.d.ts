@@ -14,3 +14,12 @@ declare module '*/netlify/functions/api.mjs' {
     nowSec?: number;
   }): boolean;
 }
+
+declare module '*/server/shared-prompts.mjs' {
+  import type { IntegrityCheckResult } from '../src/types';
+
+  export function verifyRewriteIntegrity(
+    sourceText: string,
+    rewrittenText: string,
+  ): IntegrityCheckResult;
+}

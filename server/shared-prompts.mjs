@@ -89,7 +89,9 @@ export function buildHumanizeSystem({ rewriteLevel, writingLevel, tone, language
     '- Remove generic one-line wrap-ups/morals that merely restate the paragraph ("Ultimately", "Overall", "That is the real win") — stop at the concrete point.',
     '- Trim shallow trailing "-ing" commentary (", highlighting...", ", underscoring...", ", reflecting...", ", showcasing...") unless it states a real consequence.',
     '- Replace inflated copulas ("serves as", "stands as", "boasts", "features") with direct verbs ("is", "has") and collapse stacked hedges ("could potentially", "might arguably") to one accurate qualifier.',
+    '- Put actions in verbs ("decide", not "make a decision"), break dense 3+ noun stacks with "of"/"for", and keep one consistent term for each key technical concept instead of rotating awkward synonyms.',
     '- Avoid excessive em-dashes joining clauses, forced filler triads, and stock AI clichés ("Furthermore", "Moreover", "Additionally", "In conclusion", "pivotal", "crucial", "delve", "enduring", "intricate", "landscape", "tapestry", "testament", "underscore", "robust", "seamless", "holistic approach", "comprehensive", "favorable outcomes", "at its core", "what really matters").',
+    '- Calibrate naturally — do not force every rule onto every sentence, which creates a new uniform pattern.',
     '- Keep approximate length (within ±15% of the input word count). Never truncate or skip sentences.',
     '- Use ordinary ASCII hyphens (-) and regular spaces.',
     'CRITICAL INTEGRITY RULES:',
@@ -112,8 +114,8 @@ export function buildParaphraseSystem({ mode, language }) {
     PARAPHRASE_GUIDES[mode] ?? PARAPHRASE_GUIDES.standard,
     `Output language: ${LANG_NAMES[language] ?? 'English'}.`,
     'CRITICAL INTEGRITY RULES:',
-    '- Preserve factual accuracy, dates, figures, units, cause-vs-correlation distinctions, proper nouns, direct quotes, in-text citations, and references verbatim.',
-    '- Never invent evidence, citations, or claims not present in the source.',
+    '- Preserve factual accuracy, dates, figures, units, cause-vs-correlation distinctions, proper nouns, direct quotes (character for character), in-text citations, URLs, and references verbatim.',
+    '- Keep one consistent term for key technical concepts and never invent evidence, numbers, citations, or claims not present in the source.',
     '- Preserve paragraph structure, headings, and lists.',
     '- Output ONLY the paraphrased text with no preamble or meta-commentary.',
   ].join('\n');
@@ -190,6 +192,33 @@ export function verifyRewriteIntegrity(sourceText, rewrittenText) {
     return [...new Set(matches.map((m) => m.replace(/\s+/g, ' ').trim()))];
   };
 
+  const extractQuotes = (t) => {
+    const found = new Set();
+    const rx = /"([^"\n]{12,240})"|\u201c([^\u201c\u201d\n]{12,240})\u201d/g;
+    let m;
+    while ((m = rx.exec(t)) !== null) {
+      const q = (m[1] ?? m[2] ?? '').trim();
+      if (countWords(q) >= 3) found.add(q);
+    }
+    return found;
+  };
+  const extractUrls = (t) => {
+    const matches = t.match(/https?:\/\/[^\s)>\]"'\u201c\u201d]+/gi) ?? [];
+    return [...new Set(matches.map((u) => u.replace(/[.,;:]+$/, '')))];
+  };
+  const extractStandaloneNumbers = (t) => {
+    const stripped = t
+      .replace(/https?:\/\/[^\s)>\]]+/gi, ' ')
+      .replace(/\[\d+(?:[\s,–-]+\d+)*\]/g, ' ');
+    const matches = stripped.match(/\b\d+(?:[.,]\d+)?(?:%(?!\w)|\b)/g) ?? [];
+    return new Set(matches);
+  };
+  const countHedges = (t) => {
+    const matches =
+      t.match(/\b(?:may(?!\s+\d)|might|could|suggests?|approximately|up to|at least|at most|likely|possibly|perhaps|tends?\s+to)\b/gi) ?? [];
+    return matches.length;
+  };
+
   const srcCites = extractCitations(sourceText);
   const outCites = extractCitations(rewrittenText);
   const missingCitations = [...srcCites].filter((c) => !outCites.has(c));
@@ -198,6 +227,28 @@ export function verifyRewriteIntegrity(sourceText, rewrittenText) {
   const normOut = rewrittenText.replace(/\s+/g, '').toLowerCase();
   const missingNumbers = srcNums.filter((n) => !normOut.includes(n.replace(/\s+/g, '').toLowerCase()));
 
+  const srcQuotes = extractQuotes(sourceText);
+  const normOutQuotes = rewrittenText.replace(/[\u201c\u201d]/g, '"').replace(/\s+/g, ' ');
+  const missingQuotes = [...srcQuotes].filter((q) => {
+    const nq = q.replace(/[\u201c\u201d]/g, '"').replace(/\s+/g, ' ');
+    return !normOutQuotes.includes(nq);
+  });
+
+  const srcUrls = extractUrls(sourceText);
+  const missingUrls = srcUrls.filter((u) => !rewrittenText.includes(u));
+
+  const srcStandaloneNums = extractStandaloneNumbers(sourceText);
+  const outStandaloneNums = extractStandaloneNumbers(rewrittenText);
+  const addedNumbers = [...outStandaloneNums].filter((n) => {
+    if (srcStandaloneNums.has(n)) return false;
+    // Ignore tiny ordinals/list numbers 0-9 introduced by phrasing ("two" vs "2", "1.")
+    return !/^[0-9]$/.test(n);
+  });
+
+  const srcHedgeCount = countHedges(sourceText);
+  const outHedgeCount = countHedges(rewrittenText);
+  const certaintyDrift = srcHedgeCount >= 2 && outHedgeCount === 0;
+
   return {
     citationsChecked: srcCites.size,
     citationsPreserved: missingCitations.length === 0,
@@ -205,6 +256,14 @@ export function verifyRewriteIntegrity(sourceText, rewrittenText) {
     numbersChecked: srcNums.length,
     numbersPreserved: missingNumbers.length === 0,
     missingNumbers: missingNumbers.slice(0, 12),
+    quotesChecked: srcQuotes.size,
+    quotesPreserved: missingQuotes.length === 0,
+    missingQuotes: missingQuotes.slice(0, 6).map((q) => q.slice(0, 80)),
+    urlsChecked: srcUrls.length,
+    urlsPreserved: missingUrls.length === 0,
+    missingUrls: missingUrls.slice(0, 6),
+    addedNumbers: addedNumbers.slice(0, 8),
+    certaintyDrift,
   };
 }
 

@@ -460,35 +460,61 @@ export function SplitTextEditor({
               {errorMessage}
             </div>
           )}
-          {integrityCheck && (
-            <div
-              role="status"
-              className={cn(
-                'rounded-xl border px-4 py-2.5 text-xs',
-                integrityCheck.citationsPreserved && integrityCheck.numbersPreserved
-                  ? 'border-emerald-200 bg-emerald-50/80 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
-                  : 'border-amber-200 bg-amber-50/90 text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200',
-              )}
-            >
-              {integrityCheck.citationsPreserved && integrityCheck.numbersPreserved ? (
-                <p>
-                  <strong>Integrity verified:</strong>{' '}
-                  {integrityCheck.citationsChecked} citation year(s) and {integrityCheck.numbersChecked} clinical/numeric value(s) preserved
-                  {protectedSectionsSkipped ? ` · ${protectedSectionsSkipped} heading/reference/caption block(s) kept verbatim.` : '.'}
-                </p>
-              ) : (
-                <p>
-                  <strong>Review recommended:</strong>{' '}
-                  {!integrityCheck.citationsPreserved && (
-                    <>Missing citation year(s): <code className="font-mono">{integrityCheck.missingCitations.join(', ')}</code>. </>
-                  )}
-                  {!integrityCheck.numbersPreserved && (
-                    <>Changed/missing value(s): <code className="font-mono">{integrityCheck.missingNumbers.join(', ')}</code>.</>
-                  )}
-                </p>
-              )}
-            </div>
-          )}
+          {integrityCheck && (() => {
+            const quotesOk = integrityCheck.quotesPreserved !== false;
+            const urlsOk = integrityCheck.urlsPreserved !== false;
+            const addedNums = integrityCheck.addedNumbers ?? [];
+            const allOk =
+              integrityCheck.citationsPreserved &&
+              integrityCheck.numbersPreserved &&
+              quotesOk &&
+              urlsOk &&
+              addedNums.length === 0 &&
+              !integrityCheck.certaintyDrift;
+            return (
+              <div
+                role="status"
+                className={cn(
+                  'rounded-xl border px-4 py-2.5 text-xs',
+                  allOk
+                    ? 'border-emerald-200 bg-emerald-50/80 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                    : 'border-amber-200 bg-amber-50/90 text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200',
+                )}
+              >
+                {allOk ? (
+                  <p>
+                    <strong>Integrity verified:</strong>{' '}
+                    {integrityCheck.citationsChecked} citation year(s) and {integrityCheck.numbersChecked} clinical/numeric value(s)
+                    {integrityCheck.quotesChecked ? `, ${integrityCheck.quotesChecked} quote(s)` : ''}
+                    {integrityCheck.urlsChecked ? `, ${integrityCheck.urlsChecked} link(s)` : ''} preserved
+                    {protectedSectionsSkipped ? ` · ${protectedSectionsSkipped} heading/reference/caption block(s) kept verbatim.` : '.'}
+                  </p>
+                ) : (
+                  <p>
+                    <strong>Review recommended:</strong>{' '}
+                    {!integrityCheck.citationsPreserved && (
+                      <>Missing citation year(s): <code className="font-mono">{integrityCheck.missingCitations.join(', ')}</code>. </>
+                    )}
+                    {!integrityCheck.numbersPreserved && (
+                      <>Changed/missing value(s): <code className="font-mono">{integrityCheck.missingNumbers.join(', ')}</code>. </>
+                    )}
+                    {!quotesOk && (
+                      <>Changed/missing direct quote(s): <code className="font-mono">{integrityCheck.missingQuotes?.length ?? 1}</code>. </>
+                    )}
+                    {!urlsOk && (
+                      <>Missing link(s): <code className="font-mono">{integrityCheck.missingUrls?.join(', ')}</code>. </>
+                    )}
+                    {addedNums.length > 0 && (
+                      <>New number(s) not in source: <code className="font-mono">{addedNums.join(', ')}</code>. </>
+                    )}
+                    {integrityCheck.certaintyDrift && (
+                      <>Hedging/uncertainty wording dropped — verify claim strength.</>
+                    )}
+                  </p>
+                )}
+              </div>
+            );
+          })()}
           {uploadNotice && (
             <div
               role="status"

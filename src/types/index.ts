@@ -67,6 +67,14 @@ export interface IntegrityCheckResult {
   numbersChecked: number;
   numbersPreserved: boolean;
   missingNumbers: string[];
+  quotesChecked?: number;
+  quotesPreserved?: boolean;
+  missingQuotes?: string[];
+  urlsChecked?: number;
+  urlsPreserved?: boolean;
+  missingUrls?: string[];
+  addedNumbers?: string[];
+  certaintyDrift?: boolean;
 }
 
 export interface RewriteResponse {
