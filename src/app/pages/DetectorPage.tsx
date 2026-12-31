@@ -3,8 +3,10 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   BookOpen,
+  Check,
   CheckCircle2,
   Download,
+  ExternalLink,
   FileSearch,
   FileText,
   FileUp,
@@ -12,6 +14,7 @@ import {
   Loader2,
   PencilLine,
   Printer,
+  RefreshCw,
   Repeat2,
   ShieldAlert,
   SlidersHorizontal,
@@ -30,6 +33,8 @@ import {
   extractDocumentFile,
   runAIDetection,
   runDocumentAnalysis,
+  runHumanize,
+  runParaphrase,
   type DetectionReportResponse,
   type DetectorProviderResult,
 } from '@/lib/api/client';
@@ -194,6 +199,11 @@ export function DetectorPage() {
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<DetectionReportResponse | null>(null);
   const [verifyOpen, setVerifyOpen] = useState(false);
+  const [draftSentence, setDraftSentence] = useState('');
+  const [isRewritingInline, setIsRewritingInline] = useState<'humanize' | 'paraphrase' | null>(null);
+  const [inlineNotice, setInlineNotice] = useState<string | null>(null);
+  const [hasInlineEdits, setHasInlineEdits] = useState(false);
+  const inspectorRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (incomingState?.text && incomingState.text !== text) {
@@ -310,6 +320,7 @@ export function DetectorPage() {
         },
       });
       setReport(res);
+      setHasInlineEdits(false);
       setHighlightMode('sentences');
     } catch (err) {
       if (isVerificationRequiredError(err) && TURNSTILE_SITE_KEY && !retried) {
@@ -379,6 +390,97 @@ export function DetectorPage() {
       ? report.localAnalysis.styleSignals.sentences[selectedSentenceIdx] ?? null
       : null;
 
+  const activeSentenceText = selectedAligned?.text ?? selectedLocal?.text ?? '';
+
+  useEffect(() => {
+    setDraftSentence(activeSentenceText);
+    setInlineNotice(null);
+  }, [selectedSentenceIdx, highlightMode, activeSentenceText]);
+
+  const handleSelectSentence = (idx: number) => {
+    setSelectedSentenceIdx(idx);
+    if (window.innerWidth < 1024) {
+      window.setTimeout(() => {
+        inspectorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 60);
+    }
+  };
+
+  const handleInlineRewrite = async (kind: 'humanize' | 'paraphrase') => {
+    const source = draftSentence.trim() || activeSentenceText.trim();
+    if (!source) return;
+    setError(null);
+    setInlineNotice(null);
+    setIsRewritingInline(kind);
+    try {
+      const res =
+        kind === 'humanize'
+          ? await runHumanize({
+              text: source,
+              rewriteLevel: 'balanced',
+              writingLevel: 'default',
+              tone: 'academic',
+              language: 'en',
+              saveHistory: false,
+            })
+          : await runParaphrase({
+              text: source,
+              mode: 'academic',
+              language: 'en',
+              saveHistory: false,
+            });
+      setDraftSentence(res.outputText.trim());
+      setInlineNotice(kind === 'humanize' ? 'Draft updated — click Apply to save it into your document.' : 'Paraphrased — click Apply to save it into your document.');
+    } catch (err) {
+      if (isVerificationRequiredError(err) && TURNSTILE_SITE_KEY) {
+        clearVerificationPassHint();
+        setInlineNotice('Click Check AI once to refresh your 20-min security check.');
+      } else {
+        setInlineNotice(err instanceof Error ? err.message : 'Inline rewrite failed.');
+      }
+    } finally {
+      setIsRewritingInline(null);
+    }
+  };
+
+  const handleApplyInlineEdit = () => {
+    const original = activeSentenceText;
+    const replacement = draftSentence.trim();
+    if (!original || !replacement || replacement === original) return;
+    if (!text.includes(original)) {
+      setInlineNotice('Original sentence was modified — use Edit text to update directly.');
+      return;
+    }
+    setText((prev) => prev.replace(original, replacement));
+    setHasInlineEdits(true);
+    setReport((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        providers: prev.providers.map((p) =>
+          p.sentences
+            ? {
+                ...p,
+                sentences: p.sentences.map((s) =>
+                  s.text === original ? { ...s, text: replacement, flagged: false } : s,
+                ),
+              }
+            : p,
+        ),
+        localAnalysis: {
+          ...prev.localAnalysis,
+          styleSignals: {
+            ...prev.localAnalysis.styleSignals,
+            sentences: prev.localAnalysis.styleSignals.sentences.map((s) =>
+              s.text === original ? { ...s, text: replacement, signalLevel: 'low', reasons: [] } : s,
+            ),
+          },
+        },
+      };
+    });
+    setInlineNotice('Applied into your document. Click Re-scan when ready.');
+  };
+
   const curvatureMeta = curvatureInterpretation(report?.forensics?.curvatureScore);
 
   return (
@@ -397,6 +499,18 @@ export function DetectorPage() {
 
           {report && (
             <div className="flex flex-wrap items-center gap-1.5 print:hidden">
+              {hasInlineEdits && (
+                <Button
+                  variant="brand"
+                  size="sm"
+                  className="h-8 px-2.5 text-xs"
+                  onClick={handleRunReview}
+                  disabled={isScanning || verifyOpen}
+                >
+                  {isScanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                  Re-scan
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
@@ -650,7 +764,7 @@ export function DetectorPage() {
                         <button
                           key={idx}
                           type="button"
-                          onClick={() => setSelectedSentenceIdx(idx)}
+                          onClick={() => handleSelectSentence(idx)}
                           className={cn(
                             'mr-1 inline rounded px-1 py-0.5 text-left transition-colors',
                             s.category === 'ai' && 'bg-rose-200/85 hover:bg-rose-300/80',
@@ -669,7 +783,7 @@ export function DetectorPage() {
                         <button
                           key={s.index}
                           type="button"
-                          onClick={() => setSelectedSentenceIdx(s.index)}
+                          onClick={() => handleSelectSentence(s.index)}
                           className={cn(
                             'mr-1 inline rounded px-1 py-0.5 text-left transition-colors',
                             s.signalLevel === 'elevated' && 'bg-amber-100/90 hover:bg-amber-200/80',
@@ -972,11 +1086,11 @@ export function DetectorPage() {
                 </p>
               </Card>
 
-              {/* Inline Compact Passage Inspector (appears when a sentence is clicked) */}
-              {(selectedAligned || selectedLocal) && (
+              {/* Inline In-Place Fix Studio (edit, auto-fix, or paraphrase without leaving /detector) */}
+              <div ref={inspectorRef}>
                 <Card className="space-y-2.5 p-4">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-xs font-semibold">Selected Sentence</h3>
+                    <h3 className="text-xs font-semibold">Edit / Fix Sentence</h3>
                     {selectedAligned ? (
                       <Badge
                         variant={
@@ -1001,64 +1115,115 @@ export function DetectorPage() {
                     ) : null}
                   </div>
 
-                  {selectedAligned && (
+                  {!(selectedAligned || selectedLocal) ? (
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      Click any highlighted sentence on the left to edit it manually, auto-fix it, or paraphrase it right here without losing your report.
+                    </p>
+                  ) : (
                     <>
-                      <div className="flex flex-wrap gap-1 text-[10px]">
-                        {selectedAligned.primaryProb !== null && (
-                          <Badge variant="outline" className="text-[10px]">
-                            Primary {Math.round(selectedAligned.primaryProb * 100)}%
-                          </Badge>
-                        )}
-                        {selectedAligned.paraphraseProb !== null && (
-                          <Badge variant="outline" className="text-[10px]">
-                            Resil {Math.round(selectedAligned.paraphraseProb * 100)}%
-                          </Badge>
-                        )}
-                        {selectedAligned.perplexity !== null && (
-                          <Badge variant="outline" className="font-mono text-[10px]">
-                            PPL {selectedAligned.perplexity}
-                          </Badge>
-                        )}
-                      </div>
-                      {selectedAligned.patternReasons.length > 0 && (
-                        <ul className="list-disc space-y-0.5 pl-4 text-[11px] leading-snug text-muted-foreground">
-                          {selectedAligned.patternReasons.slice(0, 4).map((r, i) => (
-                            <li key={i}>{r}</li>
-                          ))}
-                        </ul>
+                      {selectedAligned && (
+                        <>
+                          <div className="flex flex-wrap gap-1 text-[10px]">
+                            {selectedAligned.primaryProb !== null && (
+                              <Badge variant="outline" className="text-[10px]">
+                                Primary {Math.round(selectedAligned.primaryProb * 100)}%
+                              </Badge>
+                            )}
+                            {selectedAligned.paraphraseProb !== null && (
+                              <Badge variant="outline" className="text-[10px]">
+                                Resil {Math.round(selectedAligned.paraphraseProb * 100)}%
+                              </Badge>
+                            )}
+                            {selectedAligned.perplexity !== null && (
+                              <Badge variant="outline" className="font-mono text-[10px]">
+                                PPL {selectedAligned.perplexity}
+                              </Badge>
+                            )}
+                          </div>
+                          {selectedAligned.patternReasons.length > 0 && (
+                            <ul className="list-disc space-y-0.5 pl-4 text-[11px] leading-snug text-muted-foreground">
+                              {selectedAligned.patternReasons.slice(0, 3).map((r, i) => (
+                                <li key={i}>{r}</li>
+                              ))}
+                            </ul>
+                          )}
+                        </>
                       )}
-                      <div className="flex gap-1.5 pt-1">
-                        <Button size="sm" variant="brand" className="h-8 flex-1 text-xs" onClick={() => sendToTool('humanizer', selectedAligned.text)}>
-                          <SlidersHorizontal className="h-3 w-3" /> Humanize
-                        </Button>
-                        <Button size="sm" variant="outline" className="h-8 flex-1 text-xs" onClick={() => sendToTool('paraphraser', selectedAligned.text)}>
-                          <Repeat2 className="h-3 w-3" /> Paraphrase
-                        </Button>
-                      </div>
-                    </>
-                  )}
 
-                  {selectedLocal && (
-                    <>
-                      {selectedLocal.reasons.length > 0 && (
+                      {selectedLocal && selectedLocal.reasons.length > 0 && (
                         <ul className="list-disc space-y-0.5 pl-4 text-[11px] leading-snug text-muted-foreground">
-                          {selectedLocal.reasons.slice(0, 4).map((r, i) => (
+                          {selectedLocal.reasons.slice(0, 3).map((r, i) => (
                             <li key={i}>{r}</li>
                           ))}
                         </ul>
                       )}
-                      <div className="flex gap-1.5 pt-1">
-                        <Button size="sm" variant="brand" className="h-8 flex-1 text-xs" onClick={() => sendToTool('humanizer', selectedLocal.text)}>
-                          <SlidersHorizontal className="h-3 w-3" /> Humanize
+
+                      <textarea
+                        aria-label="Edit selected sentence"
+                        value={draftSentence}
+                        onChange={(e) => setDraftSentence(e.target.value)}
+                        rows={4}
+                        className="w-full resize-y rounded-lg border border-input bg-background p-2.5 text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-8 text-xs"
+                          disabled={isRewritingInline !== null}
+                          onClick={() => void handleInlineRewrite('humanize')}
+                        >
+                          {isRewritingInline === 'humanize' ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <SlidersHorizontal className="h-3 w-3" />
+                          )}
+                          Auto-fix
                         </Button>
-                        <Button size="sm" variant="outline" className="h-8 flex-1 text-xs" onClick={() => sendToTool('paraphraser', selectedLocal.text)}>
-                          <Repeat2 className="h-3 w-3" /> Paraphrase
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-8 text-xs"
+                          disabled={isRewritingInline !== null}
+                          onClick={() => void handleInlineRewrite('paraphrase')}
+                        >
+                          {isRewritingInline === 'paraphrase' ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Repeat2 className="h-3 w-3" />
+                          )}
+                          Paraphrase
                         </Button>
                       </div>
+
+                      <Button
+                        size="sm"
+                        variant="brand"
+                        className="h-8 w-full text-xs"
+                        disabled={!draftSentence.trim() || draftSentence.trim() === activeSentenceText}
+                        onClick={handleApplyInlineEdit}
+                      >
+                        <Check className="h-3.5 w-3.5" /> Apply to document
+                      </Button>
+
+                      {inlineNotice && (
+                        <p className="text-[11px] leading-snug text-emerald-700 dark:text-emerald-400">
+                          {inlineNotice}
+                        </p>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => sendToTool('humanizer', draftSentence.trim() || activeSentenceText)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-primary"
+                      >
+                        <ExternalLink className="h-3 w-3" /> Open in full Humanizer
+                      </button>
                     </>
                   )}
                 </Card>
-              )}
+              </div>
             </aside>
           </div>
         )}

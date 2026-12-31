@@ -212,17 +212,32 @@ def _aggregate_sliding_window_result(
     image=detector_image,
     gpu="T4",
     volumes={MODEL_CACHE_DIR: model_cache},
-    scaledown_window=120,
+    scaledown_window=300,
     timeout=240,
 )
-class DesklibDetector:
+class UnifiedDetector:
+    """
+    Single T4 GPU container hosting ALL three engines together (~3.6 GB VRAM / 16 GB T4):
+      1. Desklib DeBERTa-v3-large (Primary AI Detector)
+      2. RADAR RoBERTa-large (Paraphrase-Resilience Detector — non-commercial license)
+      3. GPT-2 Forensics Engine (neural perplexity + Fast-DetectGPT curvature + GLTR)
+
+    Eliminates 3x parallel container cold starts and cuts per-scan GPU billing by ~3x.
+    """
+
     @modal.enter()
     def load(self) -> None:
         import torch
         import torch.nn as nn
         from huggingface_hub import hf_hub_download
         from safetensors.torch import load_file
-        from transformers import AutoConfig, AutoModel, AutoTokenizer
+        from transformers import (
+            AutoConfig,
+            AutoModel,
+            AutoModelForCausalLM,
+            AutoModelForSequenceClassification,
+            AutoTokenizer,
+        )
 
         class DesklibAIDetectionModel(nn.Module):
             def __init__(self, config):
@@ -239,262 +254,160 @@ class DesklibDetector:
                 return torch.sigmoid(logits).squeeze(-1)
 
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        config = AutoConfig.from_pretrained(DESKLIB_MODEL_ID)
-        self.tokenizer = AutoTokenizer.from_pretrained(DESKLIB_MODEL_ID)
-        self.model = DesklibAIDetectionModel(config)
+
+        # 1. Primary (Desklib DeBERTa-v3-large)
+        d_config = AutoConfig.from_pretrained(DESKLIB_MODEL_ID)
+        self.desklib_tokenizer = AutoTokenizer.from_pretrained(DESKLIB_MODEL_ID)
+        self.desklib_model = DesklibAIDetectionModel(d_config)
         weights_path = hf_hub_download(DESKLIB_MODEL_ID, "model.safetensors")
-        state_dict = load_file(weights_path)
-        self.model.load_state_dict(state_dict, strict=False)
-        self.model.to(self.device)
-        self.model.eval()
+        self.desklib_model.load_state_dict(load_file(weights_path), strict=False)
+        self.desklib_model.to(self.device).eval()
+
+        # 2. Paraphrase-Resilience (RADAR RoBERTa-large)
+        self.radar_tokenizer = AutoTokenizer.from_pretrained(RADAR_MODEL_ID)
+        self.radar_model = AutoModelForSequenceClassification.from_pretrained(RADAR_MODEL_ID)
+        self.radar_model.to(self.device).eval()
+        id2label = getattr(self.radar_model.config, "id2label", {}) or {}
+        self.radar_ai_index = 0
+        for idx, label in id2label.items():
+            if any(k in str(label).lower() for k in ("ai", "fake", "generated")):
+                self.radar_ai_index = int(idx)
+                break
+
+        # 3. Statistical Forensics (GPT-2)
+        self.ppl_tokenizer = AutoTokenizer.from_pretrained(PERPLEXITY_MODEL_ID)
+        if self.ppl_tokenizer.pad_token is None:
+            self.ppl_tokenizer.pad_token = self.ppl_tokenizer.eos_token
+        self.ppl_model = AutoModelForCausalLM.from_pretrained(PERPLEXITY_MODEL_ID)
+        self.ppl_model.to(self.device).eval()
+
         try:
             model_cache.commit()
         except Exception:
             pass
 
-    def _score_batch(self, texts: List[str], batch_size: int = 8) -> List[float]:
+    def _score_desklib(self, texts: List[str], batch_size: int = 12) -> List[float]:
         import torch
 
         probs: List[float] = []
         for i in range(0, len(texts), batch_size):
             batch = texts[i : i + batch_size]
-            inputs = self.tokenizer(
-                batch,
-                padding=True,
-                truncation=True,
-                max_length=768,
-                return_tensors="pt",
-            )
+            inputs = self.desklib_tokenizer(batch, padding=True, truncation=True, max_length=768, return_tensors="pt")
             inputs = {k: v.to(self.device) for k, v in inputs.items()}
-            with torch.no_grad():
-                out = self.model(input_ids=inputs["input_ids"], attention_mask=inputs["attention_mask"])
+            with torch.inference_mode():
+                out = self.desklib_model(input_ids=inputs["input_ids"], attention_mask=inputs["attention_mask"])
                 vals = out.detach().cpu().tolist()
                 if isinstance(vals, float):
                     vals = [vals]
             probs.extend([round(float(p), 4) for p in vals])
         return probs
 
-    @modal.method()
-    def score_text(self, text: str) -> Dict[str, Any]:
-        qualifying_text, q_words, ex_words = _extract_qualifying_prose(text)
-        sentences = _split_sentences(qualifying_text)
-        if not sentences:
-            return _aggregate_sliding_window_result("primary", "Primary AI Detector", DESKLIB_MODEL_ID, [], [], [], 0, ex_words)
-        windows = _build_overlapping_windows(sentences, target_words=200, stride_sentences=2)
-        probs = self._score_batch([w[1] for w in windows], batch_size=8)
-        return _aggregate_sliding_window_result(
-            "primary",
-            "Primary AI Detector",
-            DESKLIB_MODEL_ID,
-            sentences,
-            windows,
-            probs,
-            q_words,
-            ex_words,
-        )
-
-
-@app.cls(
-    image=detector_image,
-    gpu="T4",
-    volumes={MODEL_CACHE_DIR: model_cache},
-    scaledown_window=120,
-    timeout=240,
-)
-class RadarDetector:
-    @modal.enter()
-    def load(self) -> None:
-        import torch
-        from transformers import AutoModelForSequenceClassification, AutoTokenizer
-
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.tokenizer = AutoTokenizer.from_pretrained(RADAR_MODEL_ID)
-        self.model = AutoModelForSequenceClassification.from_pretrained(RADAR_MODEL_ID)
-        self.model.to(self.device)
-        self.model.eval()
-        self.id2label = getattr(self.model.config, "id2label", {}) or {}
-        self.ai_index = 0
-        for idx, label in self.id2label.items():
-            if any(k in str(label).lower() for k in ("ai", "fake", "generated")):
-                self.ai_index = int(idx)
-                break
-        try:
-            model_cache.commit()
-        except Exception:
-            pass
-
-    def _score_batch(self, texts: List[str], batch_size: int = 12) -> List[float]:
+    def _score_radar(self, texts: List[str], batch_size: int = 16) -> List[float]:
         import torch
         import torch.nn.functional as F
 
         probs: List[float] = []
         for i in range(0, len(texts), batch_size):
             batch = texts[i : i + batch_size]
-            inputs = self.tokenizer(
-                batch,
-                padding=True,
-                truncation=True,
-                max_length=512,
-                return_tensors="pt",
-            )
+            inputs = self.radar_tokenizer(batch, padding=True, truncation=True, max_length=512, return_tensors="pt")
             inputs = {k: v.to(self.device) for k, v in inputs.items()}
-            with torch.no_grad():
-                logits = self.model(**inputs).logits
-                batch_probs = F.log_softmax(logits, dim=-1)[:, self.ai_index].exp().tolist()
+            with torch.inference_mode():
+                logits = self.radar_model(**inputs).logits
+                batch_probs = F.log_softmax(logits, dim=-1)[:, self.radar_ai_index].exp().tolist()
             probs.extend([round(float(p), 4) for p in batch_probs])
         return probs
 
-    @modal.method()
-    def score_text(self, text: str) -> Dict[str, Any]:
-        qualifying_text, q_words, ex_words = _extract_qualifying_prose(text)
-        sentences = _split_sentences(qualifying_text)
-        if not sentences:
-            return _aggregate_sliding_window_result("paraphrase", "Paraphrase-Resilience Detector", RADAR_MODEL_ID, [], [], [], 0, ex_words)
-        windows = _build_overlapping_windows(sentences, target_words=200, stride_sentences=2)
-        probs = self._score_batch([w[1] for w in windows], batch_size=12)
-        return _aggregate_sliding_window_result(
-            "paraphrase",
-            "Paraphrase-Resilience Detector",
-            RADAR_MODEL_ID,
-            sentences,
-            windows,
-            probs,
-            q_words,
-            ex_words,
-        )
-
-
-@app.cls(
-    image=detector_image,
-    gpu="T4",
-    scaledown_window=120,
-    timeout=180,
-)
-class ForensicsEngine:
-    """
-    Python/PyTorch Statistical Forensics Engine:
-    - Real neural token-level perplexity (mean, min, max)
-    - Real sentence-level perplexity burstiness (std dev / coefficient of variation)
-    - GLTR-style token predictability rank buckets:
-        top-10, top-100, top-1000, >1000 (surprising/rare human choices)
-    - Lexical diversity & sentence-length entropy (numpy)
-    """
-
-    @modal.enter()
-    def load(self) -> None:
-        import torch
-        from transformers import AutoModelForCausalLM, AutoTokenizer
-
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.tokenizer = AutoTokenizer.from_pretrained(PERPLEXITY_MODEL_ID)
-        if self.tokenizer.pad_token is None:
-            self.tokenizer.pad_token = self.tokenizer.eos_token
-        self.model = AutoModelForCausalLM.from_pretrained(PERPLEXITY_MODEL_ID)
-        self.model.to(self.device)
-        self.model.eval()
-
-    def _compute_text_metrics(self, text: str) -> Dict[str, Any]:
-        import math
-        import torch
-        import torch.nn.functional as F
-
-        enc = self.tokenizer(text, return_tensors="pt", truncation=True, max_length=1024)
-        input_ids = enc["input_ids"].to(self.device)
-        if input_ids.size(1) < 4:
-            return {
-                "perplexity": 0.0,
-                "curvature": 0.0,
-                "meanEntropy": 0.0,
-                "top10": 0.0,
-                "top100": 0.0,
-                "top1000": 0.0,
-                "gt1000": 0.0,
-                "tokenCount": 0,
-                "tokenHighlights": [],
-            }
-
-        with torch.no_grad():
-            outputs = self.model(input_ids=input_ids, labels=input_ids)
-            loss = float(outputs.loss.item())
-            logits = outputs.logits[0, :-1, :].float()  # predict next token
-            targets = input_ids[0, 1:]
-
-            # Exact rank of each true next token (GLTR forensics)
-            true_logits = logits.gather(1, targets.unsqueeze(1))
-            ranks = (logits > true_logits).sum(dim=1)  # 0-indexed rank
-            n = max(1, int(ranks.numel()))
-            top10 = float((ranks < 10).sum().item()) / n * 100.0
-            top100 = float(((ranks >= 10) & (ranks < 100)).sum().item()) / n * 100.0
-            top1000 = float(((ranks >= 100) & (ranks < 1000)).sum().item()) / n * 100.0
-            gt1000 = float((ranks >= 1000).sum().item()) / n * 100.0
-
-            # Fast-DetectGPT conditional probability curvature (single pass!)
-            log_probs = F.log_softmax(logits, dim=-1)
-            probs = log_probs.exp()
-            expected_ll = (probs * log_probs).sum(dim=-1)
-            mean_entropy = float((-expected_ll).mean().item())
-            var_ll = ((probs * (log_probs - expected_ll.unsqueeze(-1)) ** 2).sum(dim=-1)).clamp(min=1e-6)
-            obs_ll = log_probs.gather(1, targets.unsqueeze(1)).squeeze(1)
-            denom = math.sqrt(float(var_ll.sum().item()))
-            curvature = float((obs_ll - expected_ll).sum().item()) / denom if denom > 0 else 0.0
-
-            # Word/subword-level predictability spans for GLTR heatmap & highlighted export
-            ranks_cpu = ranks.detach().cpu().tolist()
-            targets_cpu = targets.detach().cpu().tolist()
-            obs_ll_cpu = obs_ll.detach().cpu().tolist()
-            max_tokens = min(len(targets_cpu), 650)
-            token_highlights: List[Dict[str, Any]] = []
-            # Include first token as unranked anchor
-            first_tok = self.tokenizer.decode([int(input_ids[0, 0].item())])
-            token_highlights.append({"t": first_tok, "b": -1})
-            for idx in range(max_tokens):
-                tok_text = self.tokenizer.decode([int(targets_cpu[idx])])
-                rk = int(ranks_cpu[idx])
-                bucket = 0 if rk < 10 else (1 if rk < 100 else (2 if rk < 1000 else 3))
-                token_highlights.append({
-                    "t": tok_text,
-                    "b": bucket,
-                    "r": rk + 1,
-                    "lp": round(float(obs_ll_cpu[idx]), 2),
-                })
-
-        ppl = math.exp(min(loss, 20.0))
-        return {
-            "perplexity": round(ppl, 2),
-            "curvature": round(curvature, 3),
-            "meanEntropy": round(mean_entropy, 2),
-            "top10": round(top10, 1),
-            "top100": round(top100, 1),
-            "top1000": round(top1000, 1),
-            "gt1000": round(gt1000, 1),
-            "tokenCount": n,
-            "tokenHighlights": token_highlights,
-        }
-
-    @modal.method()
-    def analyze(self, text: str) -> Dict[str, Any]:
+    def _compute_forensics(self, qualifying_text: str, sentences: List[str], q_words: int, ex_words: int) -> Dict[str, Any]:
         import math
         import numpy as np
         import torch
+        import torch.nn.functional as F
 
-        qualifying_text, q_words, ex_words = _extract_qualifying_prose(text)
-        sentences = _split_sentences(qualifying_text)[:80]
-        doc_metrics = self._compute_text_metrics(qualifying_text[:4500])
+        enc = self.ppl_tokenizer(qualifying_text[:4500], return_tensors="pt", truncation=True, max_length=1024)
+        input_ids = enc["input_ids"].to(self.device)
+        if input_ids.size(1) < 4:
+            doc_metrics = {
+                "perplexity": 0.0, "curvature": 0.0, "meanEntropy": 0.0,
+                "top10": 0.0, "top100": 0.0, "top1000": 0.0, "gt1000": 0.0,
+                "tokenCount": 0, "tokenHighlights": [],
+            }
+        else:
+            with torch.inference_mode():
+                outputs = self.ppl_model(input_ids=input_ids, labels=input_ids)
+                loss = float(outputs.loss.item())
+                logits = outputs.logits[0, :-1, :].float()
+                targets = input_ids[0, 1:]
 
+                true_logits = logits.gather(1, targets.unsqueeze(1))
+                ranks = (logits > true_logits).sum(dim=1)
+                n = max(1, int(ranks.numel()))
+                top10 = float((ranks < 10).sum().item()) / n * 100.0
+                top100 = float(((ranks >= 10) & (ranks < 100)).sum().item()) / n * 100.0
+                top1000 = float(((ranks >= 100) & (ranks < 1000)).sum().item()) / n * 100.0
+                gt1000 = float((ranks >= 1000).sum().item()) / n * 100.0
+
+                log_probs = F.log_softmax(logits, dim=-1)
+                probs = log_probs.exp()
+                expected_ll = (probs * log_probs).sum(dim=-1)
+                mean_entropy = float((-expected_ll).mean().item())
+                var_ll = ((probs * (log_probs - expected_ll.unsqueeze(-1)) ** 2).sum(dim=-1)).clamp(min=1e-6)
+                obs_ll = log_probs.gather(1, targets.unsqueeze(1)).squeeze(1)
+                denom = math.sqrt(float(var_ll.sum().item()))
+                curvature = float((obs_ll - expected_ll).sum().item()) / denom if denom > 0 else 0.0
+
+                ranks_cpu = ranks.detach().cpu().tolist()
+                targets_cpu = targets.detach().cpu().tolist()
+                obs_ll_cpu = obs_ll.detach().cpu().tolist()
+                max_tokens = min(len(targets_cpu), 650)
+                token_highlights: List[Dict[str, Any]] = [
+                    {"t": self.ppl_tokenizer.decode([int(input_ids[0, 0].item())]), "b": -1}
+                ]
+                for idx in range(max_tokens):
+                    rk = int(ranks_cpu[idx])
+                    bucket = 0 if rk < 10 else (1 if rk < 100 else (2 if rk < 1000 else 3))
+                    token_highlights.append({
+                        "t": self.ppl_tokenizer.decode([int(targets_cpu[idx])]),
+                        "b": bucket,
+                        "r": rk + 1,
+                        "lp": round(float(obs_ll_cpu[idx]), 2),
+                    })
+
+            doc_metrics = {
+                "perplexity": round(math.exp(min(loss, 20.0)), 2),
+                "curvature": round(curvature, 3),
+                "meanEntropy": round(mean_entropy, 2),
+                "top10": round(top10, 1),
+                "top100": round(top100, 1),
+                "top1000": round(top1000, 1),
+                "gt1000": round(gt1000, 1),
+                "tokenCount": n,
+                "tokenHighlights": token_highlights,
+            }
+
+        # Batched per-sentence perplexity (much faster than 80 serial calls!)
+        valid_sents = [s for s in sentences[:80] if len(s.split()) >= 6]
         sentence_ppls: List[float] = []
         sentence_details: List[Dict[str, Any]] = []
-        for s in sentences:
-            if len(s.split()) < 6:
-                continue
-            enc = self.tokenizer(s, return_tensors="pt", truncation=True, max_length=256)
-            ids = enc["input_ids"].to(self.device)
-            if ids.size(1) < 4:
-                continue
-            with torch.no_grad():
-                loss = float(self.model(input_ids=ids, labels=ids).loss.item())
-            sppl = round(math.exp(min(loss, 20.0)), 2)
-            sentence_ppls.append(sppl)
-            sentence_details.append({"text": s, "perplexity": sppl})
+        loss_fct = torch.nn.CrossEntropyLoss(reduction="none")
+        for i in range(0, len(valid_sents), 16):
+            batch = valid_sents[i : i + 16]
+            benc = self.ppl_tokenizer(batch, padding=True, truncation=True, max_length=256, return_tensors="pt")
+            b_ids = benc["input_ids"].to(self.device)
+            b_mask = benc["attention_mask"].to(self.device)
+            with torch.inference_mode():
+                b_logits = self.ppl_model(input_ids=b_ids, attention_mask=b_mask).logits
+                shift_logits = b_logits[:, :-1, :].contiguous()
+                shift_labels = b_ids[:, 1:].contiguous()
+                shift_mask = b_mask[:, 1:].contiguous().float()
+                tok_loss = loss_fct(shift_logits.view(-1, shift_logits.size(-1)), shift_labels.view(-1)).view(shift_labels.size())
+                sent_losses = (tok_loss * shift_mask).sum(dim=1) / shift_mask.sum(dim=1).clamp(min=1.0)
+                vals = sent_losses.detach().cpu().tolist()
+            for s, sl, mask_len in zip(batch, vals, b_mask.sum(dim=1).tolist()):
+                if mask_len < 4:
+                    continue
+                sppl = round(math.exp(min(float(sl), 20.0)), 2)
+                sentence_ppls.append(sppl)
+                sentence_details.append({"text": s, "perplexity": sppl})
 
         if sentence_ppls:
             arr = np.array(sentence_ppls, dtype=np.float64)
@@ -510,12 +423,11 @@ class ForensicsEngine:
             max_ppl = doc_metrics["perplexity"]
             burstiness_cv = 0.0
 
-        # Lexical entropy over word lengths
         word_lengths = [len(w) for w in re.findall(r"[A-Za-z]+", qualifying_text)]
         if word_lengths:
             _, counts = np.unique(word_lengths, return_counts=True)
-            probs = counts / counts.sum()
-            length_entropy = float(-np.sum(probs * np.log2(probs + 1e-12)))
+            probs_arr = counts / counts.sum()
+            length_entropy = float(-np.sum(probs_arr * np.log2(probs_arr + 1e-12)))
         else:
             length_entropy = 0.0
 
@@ -543,10 +455,60 @@ class ForensicsEngine:
             "mostPredictableSentences": sorted(sentence_details, key=lambda x: x["perplexity"])[:6],
         }
 
+    @modal.method()
+    def detect_all(self, text: str) -> Dict[str, Any]:
+        qualifying_text, q_words, ex_words = _extract_qualifying_prose(text)
+        sentences = _split_sentences(qualifying_text)
+        windows = _build_overlapping_windows(sentences, target_words=200, stride_sentences=2) if sentences else []
+        window_texts = [w[1] for w in windows]
+
+        detectors: List[Dict[str, Any]] = []
+        primary_res: Optional[Dict[str, Any]] = None
+        radar_res: Optional[Dict[str, Any]] = None
+
+        try:
+            d_probs = self._score_desklib(window_texts) if window_texts else []
+            primary_res = _aggregate_sliding_window_result(
+                "primary", "Primary AI Detector", DESKLIB_MODEL_ID,
+                sentences, windows, d_probs, q_words, ex_words,
+            )
+            detectors.append(primary_res)
+        except Exception:
+            detectors.append({
+                "provider": "primary", "name": "Primary AI Detector",
+                "status": "error", "message": "Primary classifier temporarily unavailable.",
+            })
+
+        try:
+            r_probs = self._score_radar(window_texts) if window_texts else []
+            radar_res = _aggregate_sliding_window_result(
+                "paraphrase", "Paraphrase-Resilience Detector", RADAR_MODEL_ID,
+                sentences, windows, r_probs, q_words, ex_words,
+            )
+            detectors.append(radar_res)
+        except Exception:
+            detectors.append({
+                "provider": "paraphrase", "name": "Paraphrase-Resilience Detector",
+                "status": "error", "message": "Paraphrase-resilience classifier temporarily unavailable.",
+            })
+
+        forensics_res: Optional[Dict[str, Any]] = None
+        try:
+            forensics_res = self._compute_forensics(qualifying_text, sentences, q_words, ex_words)
+        except Exception:
+            forensics_res = None
+
+        best = primary_res or radar_res
+        if best is None:
+            raise RuntimeError("Both GPU detectors failed.")
+
+        return {**best, "detectors": detectors, "forensics": forensics_res}
+
 
 @app.function(
     image=gateway_image,
     secrets=[modal.Secret.from_name("humanize-workspace-secrets")],
+    scaledown_window=300,
     timeout=240,
 )
 @modal.asgi_app()
@@ -573,7 +535,7 @@ def fastapi_app():
             "groq_configured": bool(os.environ.get("GROQ_API_KEY", "").strip()),
             "detectors": [DESKLIB_MODEL_ID, RADAR_MODEL_ID],
             "forensics": True,
-            "pipeline": "dual-stage + neural-perplexity-gltr + sliding-window",
+            "pipeline": "unified-t4 + dual-stage + batched-gltr + sliding-window",
         }
 
     @web.get("/v1/models")
@@ -623,50 +585,15 @@ def fastapi_app():
         req: DetectRequest,
         authorization: Optional[str] = Header(default=None),
     ) -> Dict[str, Any]:
-        """Runs BOTH independent GPU detectors in parallel (AIW + AIR style)."""
+        """Runs BOTH independent detectors + batched forensics in ONE warm T4 container."""
         verify_bearer(authorization)
         if not req.text or not req.text.strip():
             raise HTTPException(status_code=400, detail="Empty text")
 
-        desklib = DesklibDetector()
-        radar = RadarDetector()
-        forensics_engine = ForensicsEngine()
-
-        primary_res, radar_res, forensics_res = await asyncio.gather(
-            asyncio.wait_for(desklib.score_text.remote.aio(req.text), timeout=110.0),
-            asyncio.wait_for(radar.score_text.remote.aio(req.text), timeout=110.0),
-            asyncio.wait_for(forensics_engine.analyze.remote.aio(req.text), timeout=110.0),
-            return_exceptions=True,
-        )
-
-        detectors: List[Dict[str, Any]] = []
-        if isinstance(primary_res, dict):
-            detectors.append(primary_res)
-        else:
-            detectors.append({
-                "provider": "primary",
-                "name": "Primary AI Detector",
-                "status": "error",
-                "message": "Primary classifier temporarily unavailable.",
-            })
-        if isinstance(radar_res, dict):
-            detectors.append(radar_res)
-        else:
-            detectors.append({
-                "provider": "paraphrase",
-                "name": "Paraphrase-Resilience Detector",
-                "status": "error",
-                "message": "Paraphrase-resilience classifier temporarily unavailable.",
-            })
-
-        best = primary_res if isinstance(primary_res, dict) else (radar_res if isinstance(radar_res, dict) else None)
-        if best is None:
-            raise HTTPException(status_code=503, detail="Both GPU detectors failed.")
-
-        return {
-            **best,
-            "detectors": detectors,
-            "forensics": forensics_res if isinstance(forensics_res, dict) else None,
-        }
+        engine = UnifiedDetector()
+        try:
+            return await asyncio.wait_for(engine.detect_all.remote.aio(req.text), timeout=110.0)
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"Detector unavailable: {exc}")
 
     return web

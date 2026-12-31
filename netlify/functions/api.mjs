@@ -23,7 +23,7 @@ import {
   verifyRewriteIntegrity,
 } from '../../server/shared-prompts.mjs';
 
-const INTER_CHUNK_DELAY_MS = 1000;
+const INTER_CHUNK_DELAY_MS = 200;
 const MAX_WORDS_PER_RUN = 3000;
 const MAX_CHARS_PER_RUN = 24000;
 const MAX_EXTRACT_BYTES = 10 * 1024 * 1024;

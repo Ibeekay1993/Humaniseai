@@ -1,16 +1,3 @@
-import {
-  AlignmentType,
-  Document,
-  HeadingLevel,
-  Packer,
-  Paragraph,
-  ShadingType,
-  Table,
-  TableCell,
-  TableRow,
-  TextRun,
-  WidthType,
-} from 'docx';
 import type { DetectionReportResponse, DetectorProviderResult, TokenHighlight } from '@/lib/api/client';
 
 export interface MergedGltrWord {
@@ -66,13 +53,14 @@ export async function downloadTextAsDocx(
   text: string,
   title?: string,
 ): Promise<void> {
+  const { Document, HeadingLevel, Packer, Paragraph, TextRun } = await import('docx');
   const paragraphs = text
     .replace(/\r\n/g, '\n')
     .split(/\n{2,}/)
     .map((p) => p.trim())
     .filter(Boolean);
 
-  const children: Paragraph[] = [];
+  const children: Array<InstanceType<typeof Paragraph>> = [];
   if (title) {
     children.push(
       new Paragraph({
@@ -84,7 +72,7 @@ export async function downloadTextAsDocx(
   }
   for (const para of paragraphs) {
     const lines = para.split('\n');
-    const runs: TextRun[] = [];
+    const runs: Array<InstanceType<typeof TextRun>> = [];
     lines.forEach((line, idx) => {
       if (idx > 0) runs.push(new TextRun({ break: 1 }));
       runs.push(new TextRun({ text: line, size: 22 }));
@@ -485,12 +473,25 @@ export async function downloadHighlightedDocxReport(
   report: DetectionReportResponse,
   sourceName: string | null,
 ): Promise<void> {
+  const {
+    AlignmentType,
+    Document,
+    HeadingLevel,
+    Packer,
+    Paragraph,
+    ShadingType,
+    Table,
+    TableCell,
+    TableRow,
+    TextRun,
+    WidthType,
+  } = await import('docx');
   const aligned = alignSentenceSignals(report);
   const liveDetectors = report.providers.filter(
     (p) => p.status === 'ok' && (p.provider === 'primary' || p.provider === 'paraphrase'),
   );
 
-  const summaryRows: TableRow[] = [
+  const summaryRows = [
     new TableRow({
       children: ['Detector / Metric', 'Estimate', 'Classification / Details'].map(
         (h) =>
@@ -560,7 +561,7 @@ export async function downloadHighlightedDocxReport(
     );
   }
 
-  const proseRuns: TextRun[] = [];
+  const proseRuns: Array<InstanceType<typeof TextRun>> = [];
   aligned.forEach((s) => {
     const highlight: 'red' | 'yellow' | undefined =
       s.category === 'ai' ? 'red' : s.category === 'paraphrased' ? 'yellow' : undefined;
@@ -580,7 +581,7 @@ export async function downloadHighlightedDocxReport(
     );
   });
 
-  const children: Array<Paragraph | Table> = [
+  const children: Array<InstanceType<typeof Paragraph> | InstanceType<typeof Table>> = [
     new Paragraph({
       text: 'Humanize Workspace — AI & Writing Review Report',
       heading: HeadingLevel.HEADING_1,
