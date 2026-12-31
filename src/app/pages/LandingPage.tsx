@@ -33,7 +33,7 @@ const TOOLS = [
 
 export function LandingPage() {
   return (
-    <section className="dot-grid-bg flex min-h-[calc(100vh-8rem)] flex-col items-center justify-center px-3 py-10 sm:px-6 sm:py-14">
+    <section className="dot-grid-bg flex min-h-[calc(100vh-8rem)] flex-col items-center px-3 pb-16 pt-10 sm:px-6 sm:pt-16">
       <div className="w-full max-w-2xl space-y-6 sm:space-y-8">
         <div className="text-center">
           <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-4xl">
