@@ -2,7 +2,6 @@ import { Link } from 'react-router-dom';
 import {
   BookOpen,
   FileSearch,
-  History,
   Repeat2,
   SlidersHorizontal,
 } from 'lucide-react';
@@ -25,24 +24,17 @@ const TOOLS = [
   },
   {
     to: '/paraphraser',
-    title: 'Paraphraser',
+    title: 'Paraphrase',
     desc: '7 rewrite modes',
     icon: Repeat2,
-    featured: false,
-  },
-  {
-    to: '/history',
-    title: 'History',
-    desc: 'Saved drafts',
-    icon: History,
     featured: false,
   },
 ];
 
 export function LandingPage() {
   return (
-    <section className="dot-grid-bg flex min-h-[calc(100vh-8rem)] flex-col items-center justify-center px-4 py-10 sm:px-6 sm:py-14">
-      <div className="w-full max-w-3xl space-y-6 sm:space-y-8">
+    <section className="dot-grid-bg flex min-h-[calc(100vh-8rem)] flex-col items-center justify-center px-3 py-10 sm:px-6 sm:py-14">
+      <div className="w-full max-w-2xl space-y-6 sm:space-y-8">
         <div className="text-center">
           <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-4xl">
             Humanize Workspace
@@ -52,7 +44,7 @@ export function LandingPage() {
           </p>
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
+        <div className="grid grid-cols-3 gap-2 sm:gap-3.5">
           {TOOLS.map((tool) => {
             const Icon = tool.icon;
             return (
@@ -62,7 +54,7 @@ export function LandingPage() {
                 className="group rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <Card
-                  className={`flex h-full flex-col items-center justify-center gap-2 p-3.5 text-center transition-[border-color,box-shadow] duration-150 hover:shadow-editor sm:p-5 ${
+                  className={`flex h-full flex-col items-center justify-center gap-2 px-2 py-3.5 text-center transition-[border-color,box-shadow] duration-150 hover:shadow-editor sm:p-5 ${
                     tool.featured
                       ? 'border-emerald-300/80 bg-card hover:border-emerald-500 dark:border-emerald-800/80 dark:hover:border-emerald-500'
                       : 'hover:border-emerald-400/60'
@@ -77,8 +69,10 @@ export function LandingPage() {
                   >
                     <Icon className="h-4 w-4 sm:h-5 sm:w-5" />
                   </span>
-                  <div>
-                    <h2 className="text-sm font-semibold tracking-tight">{tool.title}</h2>
+                  <div className="min-w-0">
+                    <h2 className="truncate text-[13px] font-semibold tracking-tight sm:text-sm">
+                      {tool.title}
+                    </h2>
                     <p className="mt-0.5 hidden text-[11px] text-muted-foreground sm:block">
                       {tool.desc}
                     </p>
